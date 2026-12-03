@@ -16,7 +16,10 @@
       </div>
     </div>
     
-    <canvas v-else ref="chartCanvas" class="w-full h-full"></canvas>
+    <div v-else class="microseismic-content">
+      <p v-if="data.monitoringNotice" class="monitoring-notice" :class="{ 'is-dark': isDarkMode }" role="status">{{ data.monitoringNotice }}</p>
+      <div class="microseismic-plot"><canvas ref="chartCanvas" class="w-full h-full"></canvas></div>
+    </div>
   </div>
 </template>
 
@@ -459,6 +462,10 @@ export default {
 </script>
 
 <style scoped>
+.microseismic-content { display: flex; flex-direction: column; height: 100%; min-height: 0; }
+.microseismic-plot { position: relative; flex: 1; min-height: 0; }
+.monitoring-notice { flex-shrink: 0; margin: 0; color: #475569; font-size: 12px; line-height: 16px; text-align: center; overflow-wrap: anywhere; }
+.monitoring-notice.is-dark { color: #cbd5e1; }
 .microseismic-chart {
   min-height: 0;
   height: 100%;

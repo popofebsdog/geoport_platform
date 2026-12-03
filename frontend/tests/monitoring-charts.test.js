@@ -170,6 +170,13 @@ test('rainfall availability follows the same selected payload used for plotting'
   assert.equal(context.dataState.available, false)
 })
 
+test('unconfigured rainfall thresholds never create zero-valued warning lines', async () => {
+  const { default: rain } = await loadSource(chartPath('RainfallChart'))
+  const context = instance(rain, { localThresholds: { yellow: null, red: null }, data: { time_series: [{ time: '00:00', hourly: 0, accumulated: 0 }] } })
+  const options = context.buildApexOptions({ labels: [], suggestedMax: 1, showThresholdLines: true })
+  assert.deepEqual(options.annotations.yaxis, [])
+})
+
 test('page summary never reports system normal while enabled sensors are unavailable', async () => {
   const { default: page } = await loadSource('src/views/EarlyWarning.vue')
   const context = { selectedRegionCode: '台7線', alertLightSummary: { red: 0, yellow: 0 },

@@ -87,14 +87,20 @@ async function backendWorker() {
   const { SpatialLayer } = await import('../backend/src/models/SpatialLayer.js');
   const { ensureLocalStorageRoots, toStoragePath } = await import('../backend/src/services/storageService.js');
   const bcrypt = requireBackend('bcryptjs');
+  const warningTest = process.env.WARNING_MANAGEMENT_TEST_SCHEMA === '1' && process.env.NODE_ENV === 'test';
+  if (warningTest) {
+    const { ensureWarningManagementSchema } = await import('../backend/database/warning-management-schema.js');
+    await ensureWarningManagementSchema();
+  }
   const { default: app } = await import('../backend/src/app.js');
   await sequelize.authenticate();
   await ensureLocalStorageRoots();
   const suffix = randomBytes(4).toString('hex');
   const credentials = { username: `gis_admin_${suffix}`, password: `Test-${randomBytes(16).toString('hex')}!` };
   const viewer = { username: `gis_viewer_${suffix}`, password: `Test-${randomBytes(16).toString('hex')}!` };
+  const editor = { username: `gis_editor_${suffix}`, password: `Test-${randomBytes(16).toString('hex')}!` };
   let owner;
-  for (const [role, account] of [['admin', credentials], ['viewer', viewer]]) {
+  for (const [role, account] of [['admin', credentials], ['viewer', viewer], ...(warningTest ? [['editor', editor]] : [])]) {
     const row = await User.create({ username: account.username, email: `${account.username}@fixture.invalid`, display_name: 'Disposable GIS fixture',
       password_hash: await bcrypt.hash(account.password, 10), role, is_active: true, is_verified: true });
     if (role === 'admin') owner = row;
@@ -118,7 +124,27 @@ async function backendWorker() {
     server = app.listen(0, '127.0.0.1');
     await once(server, 'listening');
   }
+  let stopWarningMonitoring;
+  if (warningTest) {
+    const monitoring = await import('../backend/src/services/warningMonitoringService.js');
+    monitoring.startWarningMonitoring({ intervalMs: 100 });
+    stopWarningMonitoring = monitoring.stopWarningMonitoring;
+  }
   process.on('message', async message => {
+    if (warningTest && message.action === 'warning-snapshot') {
+      try {
+        const snapshot = {};
+        for (const table of ['warning_regions', 'warning_region_layers', 'warning_region_data', 'warning_region_point_colors', 'warning_region_alert_lights']) {
+          snapshot[table] = await sequelize.getQueryInterface().select(null, table, {});
+          snapshot[table].sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b)));
+        }
+        const { WarningMonitoringRun } = await import('../backend/src/models/WarningMonitoring.js');
+        process.send?.({ requestId: message.requestId, snapshot, monitoring: {
+          runs: (await WarningMonitoringRun.findAll({ order: [['createdAt', 'ASC']] })).map(row => row.toJSON())
+        } });
+      } catch { process.send?.({ requestId: message.requestId, error: 'Warning fixture snapshot failed' }); }
+      return;
+    }
     if (message.action !== 'snapshot') return;
     try {
       const files = await DataFile.findAll({ where: { projectId: project.projectId }, order: [['fileId', 'ASC']] });
@@ -128,6 +154,7 @@ async function backendWorker() {
   });
   let closing;
   const close = () => closing ||= (async () => {
+    await stopWarningMonitoring?.();
     await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
     await sequelize.close(); await pool.end();
     process.exit(0);
@@ -135,7 +162,7 @@ async function backendWorker() {
   process.once('SIGTERM', close); process.once('SIGINT', close);
   process.env.TITILER_ASSET_ORIGIN = `http://127.0.0.1:${server.address().port}`;
   process.send?.({ ready: true, backendOrigin: `http://127.0.0.1:${server.address().port}`, projectId: project.projectId,
-    ...credentials, viewer, legacyLayers });
+    ...credentials, viewer, ...(warningTest ? { editor } : {}), legacyLayers });
 }
 
 async function acceptance(fixture, worker, env, signal) {
@@ -309,7 +336,7 @@ async function main() {
   const watchdog = setTimeout(() => abort.abort(new Error('Fixture lifetime limit reached')), serve ? 30 * 60 * 1000 : 10 * 60 * 1000);
   const root = await fs.mkdtemp('/tmp/geoport-gis-accept-');
   const socket = path.join(root, 'socket'), pgdata = path.join(root, 'pgdata');
-  let worker, started = false;
+  let worker, forward, started = false;
   const suffix = randomBytes(8).toString('hex');
   const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR || '/tmp', LC_ALL: 'C', LANG: 'C',
     NODE_ENV: 'test', LOG_LEVEL: 'error', DB_HOST: socket, DB_PORT: pgPort, DB_USER: 'geoport_gis_fixture', DB_PASSWORD: randomBytes(24).toString('hex'),
@@ -318,6 +345,17 @@ async function main() {
     JWT_SECRET: randomBytes(48).toString('hex'), RUSTGIS_CLI_PATH: cli,
     ALLOWED_ORIGINS: ['localhost', '127.0.0.1'].flatMap(host => [5173, 5174, 5175, 5176, 5178].map(port => `http://${host}:${port}`)).join(','),
     PORT: '3003', TITILER_INTERNAL_URL: 'http://127.0.0.1:8082', GEOPORT_GIS_FIXTURE_ROOT: root };
+  // Only this explicit disposable-test mode may add schema and local upstream allowances.
+  if (process.env.GIS_AI_OLLAMA_PORT) {
+    env.GIS_AI_OLLAMA_PORT = process.env.GIS_AI_OLLAMA_PORT;
+    env.GIS_AI_ENABLED = process.env.GIS_AI_ENABLED === 'true' ? 'true' : 'false';
+  }
+  if (process.env.WARNING_MANAGEMENT_TEST_SCHEMA === '1') {
+    for (const key of ['WARNING_MANAGEMENT_TEST_SCHEMA', 'WARNING_API_ALLOWED_ORIGINS', 'WARNING_API_ALLOWED_NETWORKS']) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    env.WARNING_MANAGEMENT_ENABLED = 'true';
+  }
   let result;
   try {
     await fs.access(cli);
@@ -335,6 +373,11 @@ async function main() {
       detached: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] });
     // App logging (including its console bridge) must not contaminate the stdout handoff.
     worker.stdout.pipe(process.stderr); worker.stderr.pipe(process.stderr);
+    if (env.WARNING_MANAGEMENT_TEST_SCHEMA === '1' && process.send) {
+      forward = message => { if (message.action === 'warning-snapshot' && worker.connected) worker.send(message); };
+      process.on('message', forward);
+      worker.on('message', message => { if (message.requestId) process.send?.(message); });
+    }
     const ready = await new Promise((resolve, reject) => {
       const timer = setTimeout(() => reject(new Error('Fixture backend startup timed out')), 30000);
       worker.once('error', error => { clearTimeout(timer); reject(error); });
@@ -372,6 +415,8 @@ async function main() {
     }
     await fs.rm(root, { recursive: true, force: true });
     process.off('SIGTERM', interrupt); process.off('SIGINT', interrupt);
+    if (forward) process.off('message', forward);
+    process.disconnect?.();
     say('Disposed backend, private credentials, uploads and PostgreSQL cluster');
   }
   if (result) process.stdout.write(JSON.stringify(result) + '\n');

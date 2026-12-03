@@ -35,7 +35,14 @@
       <p v-if="snapshot.warnings?.length" class="shared-gis-note" role="status">{{ snapshot.warnings.join('；') }}</p>
       <p v-if="galleryError" class="shared-gis-note" role="alert">{{ galleryError }}</p>
     </aside>
-    <div class="shared-gis-canvas"><div ref="map" class="shared-gis-map"></div><button type="button" class="shared-gis-fit" title="全部圖層" aria-label="縮放至全部圖層" @click="fitAll"><Scan :size="19" /></button></div>
+    <div class="shared-gis-canvas">
+      <div ref="map" class="shared-gis-map"></div>
+      <button type="button" class="shared-gis-fit" title="全部圖層" aria-label="縮放至全部圖層" @click="fitAll"><Scan :size="19" /></button>
+      <div v-if="hoverPhoto" class="shared-gis-hover-preview" :style="{ left: `${hoverPhoto.left}px`, top: `${hoverPhoto.top}px`, width: `${hoverPhoto.width}px` }" role="status" aria-label="圖徵照片預覽">
+        <div class="shared-hover-image"><img :src="hoverPhoto.url" :alt="hoverPhoto.name" @error="hideFeatureHover" /><span>{{ hoverPhoto.count }} 張</span></div>
+        <div class="shared-hover-caption"><strong>{{ hoverPhoto.label }}</strong><p v-if="hoverPhoto.description">{{ hoverPhoto.description }}</p></div>
+      </div>
+    </div>
     <GISPhotoPreview v-if="preview" :photo="preview" :photos="gallery" :feature-name="galleryAssets.length ? snapshot.project.name : selectedTitle" @close="preview = null" />
   </section>
 </template>
@@ -48,6 +55,7 @@ import { LocateFixed, X, Scan, Camera } from '@lucide/vue'
 import GISPhotoPreview from './GISPhotoPreview.vue'
 import GISAttachmentPanel from './GISAttachmentPanel.vue'
 import { createPublicationRasterLayer } from '@/services/publicationRasterLayer.js'
+import { gisAttachmentApi } from '@/services/gisAttachmentApi.js'
 
 export default {
   name: 'SharedGISMap',
@@ -56,11 +64,11 @@ export default {
     snapshot: { type: Object, required: true }, assetLoader: { type: Function, required: true },
     layerLoader: { type: Function, required: true }, tileLoader: { type: Function, required: true }, shareToken: { type: String, default: '' }
   },
-  data: () => ({ map: null, displays: {}, pending: {}, errors: {}, touched: markRaw(new Set()), selected: null, photoUrls: {}, photoErrors: {}, preview: null, galleryAssets: [], galleryError: '', controller: null, initialBounds: null, attachmentLayerId: '' }),
+  data: () => ({ map: null, displays: {}, pending: {}, errors: {}, touched: markRaw(new Set()), selected: null, photoUrls: {}, photoErrors: {}, preview: null, galleryAssets: [], galleryError: '', controller: null, initialBounds: null, attachmentLayerId: '', hoverPhoto: null, hoverTimer: null, hoverController: null, hoverEpoch: 0 }),
   computed: {
     assets() { return this.snapshot.gisLayers || [] },
     selectedEditorId() { const properties = this.selected?.feature.properties; return String(properties?.__geoport_uid ?? properties?.ProfileId ?? '') },
-    selectedTitle() { return this.selected?.feature.properties?.__geoport_label || this.selected?.feature.properties?.name || '未命名圖徵' },
+    selectedTitle() { return this.selected?.feature.properties?.__geoport_label || this.selected?.feature.properties?.name || this.selected?.feature.properties?.Name || this.selected?.layerName || '圖徵' },
     selectedPhotos() {
       if (!this.selected) return []
       const id = String(this.selected.feature.properties?.ProfileId ?? '')
@@ -73,11 +81,13 @@ export default {
         .map(([key, value]) => [key, value == null ? '未提供' : typeof value === 'object' ? JSON.stringify(value) : String(value)])
     }
   },
+  watch: { shareToken() { this.hideFeatureHover() } },
   mounted() {
     this.controller = new AbortController()
     this.map = markRaw(L.map(this.$refs.map, { preferCanvas: true }).setView([23.7, 121], 7))
     L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}', { maxZoom: 20, attribution: '&copy; NLSC' }).addTo(this.map)
     L.control.scale({ imperial: false }).addTo(this.map)
+    this.map.on('movestart zoomstart resize', this.hideFeatureHover)
     const locations = [this.snapshot.project, ...(this.snapshot.children || [])].filter(item => item.location).map(item => ({ ...item.location, name: item.name }))
     const points = [...locations, ...(this.snapshot.points || [])].filter(point => Number.isFinite(point.latitude) && Number.isFinite(point.longitude))
     this.initialBounds = markRaw(L.latLngBounds([]))
@@ -107,6 +117,7 @@ export default {
       if (focus) this.touched.add(asset.id)
       if (this.pending[asset.id]) return
       if (!enabled) {
+        this.hideFeatureHover()
         this.displays[asset.id]?.remove(); delete this.displays[asset.id]
         if (this.selected?.layerId === asset.id) { this.selected = null; this.preview = null }
         return
@@ -127,8 +138,10 @@ export default {
             style: { color, weight: 3, fillOpacity: .18 },
             pointToLayer: (_feature, latlng) => L.circleMarker(latlng, { radius: 7, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }),
             onEachFeature: (feature, layer) => {
-              const text = document.createElement('span'); text.textContent = feature.properties?.__geoport_label || feature.properties?.name || '未命名圖徵'
+              const text = document.createElement('span'); text.textContent = this.featureTitle(asset, feature)
               layer.bindTooltip(text, { permanent: Boolean(feature.properties?.__geoport_label) })
+              layer.on('mouseover', event => this.startFeatureHover(asset, feature, event.latlng || layer.getLatLng?.()))
+              layer.on('mouseout', this.hideFeatureHover)
               layer.on('click', () => this.selectFeature(asset, feature))
             }
           })
@@ -149,7 +162,52 @@ export default {
       Object.values(this.displays).forEach(layer => { const next = layer.getBounds?.(); if (next?.isValid()) bounds.extend(next) })
       if (bounds.isValid()) this.map.fitBounds(bounds, { padding: [28, 28], maxZoom: 17 })
     },
+    featureTitle(asset, feature) { return feature.properties?.__geoport_label || feature.properties?.name || feature.properties?.Name || asset.name || '圖徵' },
+    hideFeatureHover() {
+      clearTimeout(this.hoverTimer); this.hoverTimer = null
+      this.hoverController?.abort(); this.hoverController = null
+      if (this.hoverPhoto?.url) URL.revokeObjectURL(this.hoverPhoto.url)
+      this.hoverPhoto = null; this.hoverEpoch++
+    },
+    startFeatureHover(asset, feature, latlng) {
+      this.hideFeatureHover()
+      if (!latlng || this.preview || this.controller?.signal.aborted) return
+      const generation = this.hoverEpoch
+      this.hoverTimer = setTimeout(() => this.showFeatureHover(asset, feature, latlng, generation), 220)
+    },
+    async showFeatureHover(asset, feature, latlng, generation) {
+      if (!this.map || generation !== this.hoverEpoch || this.preview || this.controller?.signal.aborted) return
+      const controller = markRaw(new AbortController())
+      this.hoverController = controller
+      const current = () => generation === this.hoverEpoch && !controller.signal.aborted && !this.controller?.signal.aborted && this.map && !this.preview
+      try {
+        const properties = feature.properties || {}
+        const profileId = properties.ProfileId
+        let photos = profileId == null ? [] : (this.snapshot.media || []).filter(photo => photo.collection === 'featurePhotos' &&
+          photo.fileId === asset.id && String(photo.featureId) === String(profileId) && /^image\//.test(photo.mimeType))
+        let target
+        if (!photos.length) {
+          const featureId = properties.__geoport_uid ?? profileId
+          if (featureId == null || String(featureId) === '' || !this.shareToken) return
+          target = { layerId: asset.id, featureId: String(featureId), shareToken: this.shareToken }
+          const result = await gisAttachmentApi.list(target, controller.signal)
+          if (!current()) return
+          photos = result.attachments.filter(photo => photo.kind === 'photo')
+        }
+        if (!photos.length || !current()) return
+        const photo = photos[0]
+        const blob = target ? await gisAttachmentApi.file(target, photo, controller.signal) : await this.assetLoader(photo, controller.signal)
+        if (!current()) return
+        const point = this.map.latLngToContainerPoint(latlng), size = this.map.getSize()
+        const width = Math.min(240, size.x - 16)
+        if (width <= 0) return
+        const description = String(photo.description || '').trim(), height = width * 10 / 16 + 42 + (description ? 41 : 0)
+        this.hoverPhoto = { url: URL.createObjectURL(blob), name: photo.name || '圖徵照片', label: this.featureTitle(asset, feature), description,
+          count: photos.length, width, left: Math.max(8, Math.min(point.x + 14, size.x - width - 8)), top: Math.max(8, Math.min(point.y - 80, size.y - height - 8)) }
+      } catch { /* Optional hover never widens public access or interrupts the read-only map. */ }
+    },
     async selectFeature(asset, feature) {
+      this.hideFeatureHover()
       this.preview = null; this.galleryAssets = []; this.galleryError = ''
       this.selected = { layerId: asset.id, layerName: asset.name, feature }
       const selected = this.selected
@@ -168,6 +226,7 @@ export default {
       }
     },
     async openProjectPhoto(photo) {
+      this.hideFeatureHover()
       this.galleryError = ''; this.preview = null; this.galleryAssets = [photo]
       try {
         if (!this.photoUrls[photo.id]) {
@@ -181,6 +240,7 @@ export default {
     openPhoto(photo) { const item = this.gallery.find(item => item.id === photo.id); if (item) this.preview = item }
   },
   beforeUnmount() {
+    this.hideFeatureHover()
     this.controller?.abort(); this.observer?.disconnect(); this.map?.remove(); this.map = null
     Object.values(this.photoUrls).forEach(url => URL.revokeObjectURL(url))
   }
@@ -188,6 +248,13 @@ export default {
 </script>
 
 <style scoped>
+.shared-gis-hover-preview { position: absolute; z-index: 600; pointer-events: none; overflow: hidden; color: #27272a; background: #fff; border: 1px solid #d4d4d8; border-radius: 6px; box-shadow: 0 8px 24px #0003; }
+.shared-hover-image { position: relative; aspect-ratio: 16 / 10; }
+.shared-hover-image img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.shared-hover-image span { position: absolute; right: 8px; bottom: 8px; padding: 2px 6px; color: #fff; background: #18181bd9; border-radius: 3px; font-size: 11px; }
+.shared-hover-caption { padding: 10px 12px; }
+.shared-hover-caption strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; }
+.shared-hover-caption p { margin: 5px 0 0; color: #52525b; font-size: 12px; line-height: 18px; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
 .shared-gis .shared-attachment-trigger { width: auto; height: 28px; padding: 0 8px; font-size: 12px; grid-column: 1 / -1; justify-self: start; }
 .shared-layer-attachments { grid-column: 1 / -1; min-width: 0; }
 .shared-gis-project-photos{padding:20px;border-bottom:1px solid #d7e0e3}.shared-gis .shared-gis-project-photos button{width:100%;height:auto;min-height:36px;justify-content:flex-start;gap:8px;padding:8px;margin-top:8px;text-align:left;font-size:13px}.shared-gis-project-photos button span{overflow-wrap:anywhere;min-width:0}.shared-gis-project-photos button svg{flex-shrink:0}

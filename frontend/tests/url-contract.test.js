@@ -96,7 +96,7 @@ test('warning callers preserve API routes, encoded parameters and response data'
   await early.methods.fetchMonitoringLayers.call(context, 'a/b')
   assert.equal(globalThis.fetch.mock.calls[0].arguments[0], 'https://api.example.test/gateway/api/warning-regions/a%2Fb/layers')
   assert.equal(context.monitoringLayers.road.fileUrl, 'https://api.example.test/gateway/api/warning-regions/monitoring-file?path=uploads%2Fa%20b.geojson')
-  const { default: panel } = await loadSource('src/components/warning/RegionManagePanel.vue', env)
+  const { default: panel } = await loadSource('src/components/warning/LegacyRegionManagePanel.vue', env)
   const panelContext = { regionCode: 'a/b', layersRequestId: 0 }
   await panel.methods.fetchLayers.call(panelContext)
   assert.equal(globalThis.fetch.mock.calls[1].arguments[0], 'https://api.example.test/gateway/api/warning-regions/a%2Fb/layers')

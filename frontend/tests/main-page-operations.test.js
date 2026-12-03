@@ -20,7 +20,7 @@ test('monitoring manager reads by region id and uploads selected region id', asy
   axios.defaults.adapter=async config=>{form=config.data;return {data:{success:true},config,status:201,headers:{}}}
   const urls=[]
   t.mock.method(globalThis,'fetch',async url=>{urls.push(url);return {ok:true,json:async()=>({success:true,data:[]})}})
-  const panel=(await loadSource('src/components/warning/RegionManagePanel.vue',{},undefined,stubs)).default
+  const panel=(await loadSource('src/components/warning/LegacyRegionManagePanel.vue',{},undefined,stubs)).default
   const context=instance(panel,{regionId:'region-a',regionCode:'台8臨37線',$emit(){}})
   await context.fetchLayers()
   assert.match(urls[0],/\/id\/region-a\/layers$/)
@@ -37,14 +37,14 @@ test('canceling monitoring layer removal never calls delete API', async t=>{
   let calls=0
   axios.defaults.adapter=async config=>{calls++;return {data:{success:true},config,status:200,headers:{}}}
   t.after(()=>{axios.defaults.adapter=previous})
-  const panel=(await loadSource('src/components/warning/RegionManagePanel.vue',{},undefined,stubs)).default
+  const panel=(await loadSource('src/components/warning/LegacyRegionManagePanel.vue',{},undefined,stubs)).default
   const context=instance(panel,{$emit(){},fetchLayers:async()=>{}})
   await context.deleteLayer({layer_id:'a',layer_name:'hotspot'})
   assert.equal(calls,0)
 })
 
 test('monitoring upload categories match supported API layer types and include hotspot', async()=>{
-  const panel=(await loadSource('src/components/warning/RegionManagePanel.vue',{},undefined,stubs)).default
+  const panel=(await loadSource('src/components/warning/LegacyRegionManagePanel.vue',{},undefined,stubs)).default
   const state=panel.data()
   assert.deepEqual(state.layerCategories.map(c=>c.key).sort(),['hotspot','insar','road','shapefile'])
   assert.ok(state.uploadForms.hotspot)
@@ -76,7 +76,7 @@ test('parent update reloads the actual project loader and closes its modal',asyn
   assert.equal(reloaded,1)
   assert.equal(context.showEditParentModal,false)
 })
-async function component(name) { return (await loadSource(`src/views/${name}.vue`, {}, undefined, stubs)).default }
+async function component(name) { return (await loadSource(`src/views/${name}.vue`, { VITE_WARNING_MANAGEMENT_ENABLED: 'false' }, undefined, stubs)).default }
 function instance(component, extra = {}) {
   const context = { ...component.data(), ...component.methods, $refs: {}, $nextTick: async () => {}, ...extra }
   for (const [key, get] of Object.entries(component.computed || {})) Object.defineProperty(context, key, { get: () => get.call(context) })

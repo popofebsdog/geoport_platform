@@ -36,9 +36,10 @@ const apiClient = axios.create({
  * Base URL: http://140.113.21.54 (默認)
  */
 class MicroseismicApiService {
-  constructor(baseUrl = 'http://140.113.21.54', { signal } = {}) {
+  constructor(baseUrl = 'http://140.113.21.54', { signal, httpClient = apiClient } = {}) {
     this.baseUrl = baseUrl;
     this.signal = signal;
+    this.httpClient = httpClient;
   }
 
   /**
@@ -51,7 +52,7 @@ class MicroseismicApiService {
       const dateStr = this.formatTimestampForTrigger(timestamp);
       const url = `${this.baseUrl}/GeoSlop/${dateStr}`;
       
-      const response = await apiClient.get(url, {
+      const response = await this.httpClient.get(url, {
         signal: this.signal,
         responseType: 'arraybuffer'
       });
@@ -86,7 +87,7 @@ class MicroseismicApiService {
       const dateStr = this.formatDateForCatalog(date);
       const url = `${this.baseUrl}/GeoSlop/catalog/${dateStr}.csv`;
       
-      const response = await apiClient.get(url, {
+      const response = await this.httpClient.get(url, {
         signal: this.signal,
         responseType: 'text'
       });
@@ -176,7 +177,7 @@ class MicroseismicApiService {
     try {
       const url = `${this.baseUrl}/GeoSlop/a_flag.json`;
       
-      const response = await apiClient.get(url, { signal: this.signal });
+      const response = await this.httpClient.get(url, { signal: this.signal });
       let data = response.data ?? null;
       if (typeof data === 'string') {
         try {
@@ -248,9 +249,10 @@ class MicroseismicApiService {
  * Base URL: http://140.113.16.140 (默認)
  */
 class RainfallEarthquakeApiService {
-  constructor(baseUrl = 'http://140.113.16.140', { signal } = {}) {
+  constructor(baseUrl = 'http://140.113.16.140', { signal, httpClient = apiClient } = {}) {
     this.baseUrl = baseUrl;
     this.signal = signal;
+    this.httpClient = httpClient;
   }
 
   /**
@@ -265,7 +267,7 @@ class RainfallEarthquakeApiService {
       const url = `${this.baseUrl}/rain/${dateStr}.${format}`;
       
       if (format === 'png') {
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: 'arraybuffer'
         });
@@ -278,7 +280,7 @@ class RainfallEarthquakeApiService {
           format: 'image'
         };
       } else {
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: 'text'
         });
@@ -411,7 +413,7 @@ class RainfallEarthquakeApiService {
     try {
       const url = `${this.baseUrl}/pgapgv/`;
       
-      const response = await apiClient.get(url, {
+      const response = await this.httpClient.get(url, {
         signal: this.signal,
         responseType: 'text'
       });
@@ -458,7 +460,7 @@ class RainfallEarthquakeApiService {
       
       
       if (fileType.endsWith('.png')) {
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: 'arraybuffer'
         });
@@ -471,7 +473,7 @@ class RainfallEarthquakeApiService {
           fileType: 'image'
         };
       } else if (fileType.endsWith('.txt')) {
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: 'text'
         });
@@ -497,7 +499,7 @@ class RainfallEarthquakeApiService {
         let legendData = null;
         try {
           const legendUrl = `${this.baseUrl}/pgapgv/${timestampStr}/tmp.legend`;
-          const legendResponse = await apiClient.get(legendUrl, {
+          const legendResponse = await this.httpClient.get(legendUrl, {
             signal: this.signal,
             responseType: 'text'
           });
@@ -529,7 +531,7 @@ class RainfallEarthquakeApiService {
         };
       } else if (fileType === 'tmp.legend') {
         // 專門讀取圖例文件
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: 'text'
         });
@@ -549,7 +551,7 @@ class RainfallEarthquakeApiService {
         };
       } else {
         // 其他文件類型（如png）
-        const response = await apiClient.get(url, {
+        const response = await this.httpClient.get(url, {
           signal: this.signal,
           responseType: fileType.endsWith('.png') ? 'arraybuffer' : 'text'
         });

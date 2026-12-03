@@ -115,6 +115,7 @@
           <button class="tool labeled" :disabled="!canUndo" title="復原" aria-label="復原" @click="undo"><Undo2 :size="18" /><span>復原</span></button>
           <button class="tool labeled" :disabled="!canRedo" title="重做" aria-label="重做" @click="redo"><Redo2 :size="18" /><span>重做</span></button>
           <button class="tool labeled" :disabled="busy" :title="`${engine?.name || 'RustGIS'} ${engine?.version || ''}`" aria-label="重新載入" @click="requestReload"><RefreshCw :size="17" /><span>重載</span></button>
+          <button v-if="assistantEnabled" class="tool labeled assistant-tab" :class="{ chosen: assistantOpen }" :disabled="!canWork" aria-label="AI 助理" aria-haspopup="dialog" :aria-expanded="assistantOpen" @click="assistantOpen = !assistantOpen"><Bot :size="18" /><span>AI 助理</span></button>
           <span v-if="!canEdit" class="readonly-label">唯讀</span>
           <button v-if="tool !== 'select'" class="tool labeled" title="完成編輯" aria-label="完成編輯" @click="finishTool"><Check :size="18" /><span>完成</span></button>
           <button v-if="tool !== 'select'" class="tool labeled" :disabled="!isMeasuring && (!canMutate || photoBusy)" title="取消變更" aria-label="取消目前繪圖變更" @click="isMeasuring ? clearMeasurement() : discardLayerChanges()"><X :size="18" /><span>取消</span></button>
@@ -137,6 +138,8 @@
         </div>
       </div>
     </div>
+    <GISAssistantDialog v-if="assistantEnabled && activeProjectId" :key="activeProjectId" :open="assistantOpen" :project-id="activeProjectId" :project-name="activeProjectName"
+      :selected-layer-id="selectedId" :enabled="canWork" :unsaved="hasUnsaved" :is-dark-mode="isDarkMode" @close="assistantOpen = false" />
     <GISCoordinateEntry v-if="coordinatesOpen" ref="coordinateEntry" :busy="coordinateBusy" :server-error="error" :is-dark-mode="isDarkMode" :layer-name="selectedLayer?.name || ''" @submit="addCoordinates" @close="coordinatesOpen = false" />
     <GISPhotoPreview v-if="previewPhoto" :photo="previewPhoto" :photos="previewPhotos" :feature-name="selectedFeature?.properties.__geoport_label || selectedLayer?.name || ''"
       :can-edit="canMutate && !photoBusy && !selectedLayer?.dirty && !selectedLayer?.conflict" @edit-description="editPreviewDescription" @close="previewPhoto = null" />
@@ -161,7 +164,7 @@ import L from 'leaflet'
 import 'leaflet/dist/leaflet.css'
 import '@geoman-io/leaflet-geoman-free'
 import '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css'
-import { ArrowLeft, Upload, Plus, Save, RefreshCw, Download, Trash2, MapPin, Waypoints, Pentagon, Type, MousePointer2, Pencil, Check, X, Layers, LocateFixed, Undo2, Redo2, Ruler, SquareDashed, Crosshair } from '@lucide/vue'
+import { Bot, ArrowLeft, Upload, Plus, Save, RefreshCw, Download, Trash2, MapPin, Waypoints, Pentagon, Type, MousePointer2, Pencil, Check, X, Layers, LocateFixed, Undo2, Redo2, Ruler, SquareDashed, Crosshair } from '@lucide/vue'
 import { rustgisLiteApi as gis, prepareGeoJSON, createFeature, editorId } from '@/services/rustgisLiteApi.js'
 import { gisGeometryApi } from '@/services/gisGeometryApi.js'
 import { BaseMapService } from '@/services/BaseMapService.js'
@@ -169,6 +172,7 @@ import { staticUrl } from '@/utils/urls.js'
 import GISPhotoPreview from './GISPhotoPreview.vue'
 import GISCoordinateEntry from './GISCoordinateEntry.vue'
 import GISAttachmentPanel from './GISAttachmentPanel.vue'
+import GISAssistantDialog from './GISAssistantDialog.vue'
 
 const projectId = project => String(project?.projectId ?? project?.project_id ?? project?.id ?? '')
 const HISTORY_LIMIT = 30
@@ -192,7 +196,7 @@ const drawingTools = [
 ]
 export default {
   name: 'RustGISLite',
-  components: { ArrowLeft, Upload, Plus, Save, RefreshCw, Download, Trash2, Pencil, Check, X, Layers, LocateFixed, Undo2, Redo2, Ruler, Crosshair, GISPhotoPreview, GISCoordinateEntry, GISAttachmentPanel },
+  components: { Bot, ArrowLeft, Upload, Plus, Save, RefreshCw, Download, Trash2, Pencil, Check, X, Layers, LocateFixed, Undo2, Redo2, Ruler, Crosshair, GISPhotoPreview, GISCoordinateEntry, GISAttachmentPanel, GISAssistantDialog },
   inject: { canEdit: { default: true } },
   props: { project: { type: Object, required: true }, isDarkMode: { type: Boolean, default: false }, allowLegacyMap: { type: Boolean, default: false } },
   emits: ['close'],
@@ -204,6 +208,7 @@ export default {
   data() {
     return {
       active: false, epoch: 0, controller: null, activeProjectId: '', activeProjectName: '',
+      assistantOpen: false,
       map: null, rasterService: null, displays: markRaw(new Map()), observer: null,
       layerLoads: markRaw(new Map()), loadingId: '',
       layers: [], engine: null, selectedId: '', selectedFeatureId: '',
@@ -215,6 +220,7 @@ export default {
     }
   },
   computed: {
+    assistantEnabled() { return import.meta.env.VITE_GIS_AI_ENABLED === 'true' },
     selectedLayer() { return this.layers.find(layer => layer.id === this.selectedId) },
     selectedFeature() { return this.selectedLayer?.geojson?.features.find(feature => editorId(feature) === this.selectedFeatureId) },
     previewPhotos() { return this.photos.filter(photo => this.photoUrl(photo.storage_path)).map(photo => ({ id: photo.upload_id, url: this.photoUrl(photo.storage_path), name: photo.upload_name || '圖徵照片', description: photo.upload_description || '' })) },
@@ -1210,6 +1216,8 @@ input:not([type='checkbox']):not([type='file']), select { width: 100%; min-width
 .map-area { display: flex; flex-direction: column; position: relative; min-width: 0; min-height: 0; }
 .map-toolbar { display: flex; flex-wrap: wrap; gap: 4px; padding: 6px 8px; border-bottom: 1px solid var(--gis-line); background: var(--gis-bg); }
 .map-toolbar .labeled { width: auto; min-width: 48px; flex: 0 0 auto; height: 34px; padding: 0 7px; gap: 5px; font-size: 12px; white-space: nowrap; }
+.map-toolbar .assistant-tab { border-radius: 0; border-color: transparent; border-bottom: 2px solid var(--gis-line); }
+.map-toolbar .assistant-tab.chosen { border-bottom-color: currentColor; }
 .readonly-label { align-self: center; color: var(--gis-muted); font-size: 12px; }
 .measurement-result { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; padding: 6px 8px; color: var(--gis-text); background: var(--gis-soft); border-bottom: 1px solid var(--gis-line); }
 .measurement-result strong { flex: 1; min-width: 0; overflow-wrap: anywhere; font-weight: 500; }

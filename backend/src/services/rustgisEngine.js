@@ -51,18 +51,27 @@ async function validateShapeArchive(filename) {
   } finally { archive?.close(); }
 }
 
-async function native(args) {
+async function native(args, { input, signal, home } = {}) {
+  signal?.throwIfAborted();
   if (active >= 2) {
     if (waiting.length >= 8) throw fail(503, 'RustGIS is busy, retry later');
-    await new Promise(resolve => waiting.push(resolve));
+    await new Promise((resolve, reject) => {
+      const resume = () => { signal?.removeEventListener('abort', cancel); resolve(); };
+      const cancel = () => { const index = waiting.indexOf(resume); if (index >= 0) waiting.splice(index, 1); reject(signal.reason); };
+      waiting.push(resume);
+      signal?.addEventListener('abort', cancel, { once: true });
+    });
   } else active++;
   try {
-    const result = await run(executable(), [...args, '--no-plugins', '--worldview', 'default', '--threads', '2'], {
+    const work = run(executable(), [...args, '--no-plugins', '--worldview', 'default', '--threads', '2'], {
       timeout: 120000, maxBuffer: 4 * 1024 * 1024,
-      env: { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: process.env.TMPDIR, LANG: 'en_US.UTF-8' }
+      signal, env: { PATH: process.env.PATH, HOME: home || process.env.HOME, TMPDIR: home || process.env.TMPDIR, LANG: 'en_US.UTF-8' }
     });
+    if (input !== undefined) work.child.stdin.end(input);
+    const result = await work;
     return result;
   } catch (error) {
+    if (signal?.aborted) throw signal.reason;
     if (error.code === 'ENOENT' || error.code === 'EACCES') throw fail(503, 'RustGIS CLI is not configured');
     if (error.killed) throw fail(422, 'RustGIS processing timed out');
     throw fail(422, 'RustGIS could not read or export this data without loss');
@@ -71,6 +80,42 @@ async function native(args) {
     if (next) next();
     else active--;
   }
+}
+
+// Only these native reads are reachable by the assistant; never accept an engine command id.
+export async function readVectorAttributes(geojson, options = {}, signal) {
+  const { operation, limit = 10, fields, where = '', orderBy, descending = false, field } = options;
+  if (!['schema', 'features', 'statistics'].includes(operation) || Object.keys(options).some(key =>
+    !['operation', 'limit', 'fields', 'where', 'orderBy', 'descending', 'field'].includes(key)) ||
+    !Number.isInteger(limit) || limit < 1 || limit > 20 || typeof where !== 'string' || where.length > 500 || /[;\x00-\x1f]/.test(where) ||
+    typeof descending !== 'boolean' || (fields !== undefined && (!Array.isArray(fields) || fields.length > 8 || fields.some(value => typeof value !== 'string' || !value || value.length > 100))) ||
+    (orderBy !== undefined && (typeof orderBy !== 'string' || !orderBy || orderBy.length > 100)) ||
+    (operation === 'statistics' && (typeof field !== 'string' || !field || field.length > 100))) throw fail(400, 'Invalid read parameters');
+  const text = JSON.stringify(geojson);
+  if (geojson?.type !== 'FeatureCollection' || !Array.isArray(geojson.features) || Buffer.byteLength(text) > MAX_VECTOR_BYTES) throw fail(413, 'Vector exceeds limit');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geoport-ai-read-'));
+  try {
+    const filename = path.join(directory, 'source.geojson');
+    await fs.writeFile(filename, text, { mode: 0o600, flag: 'wx' });
+    const table = geojson.features.length ? { layer: '1' } : { table: '1' };
+    const columns = fields || [...new Set(geojson.features.slice(0, 100).flatMap(feature => Object.keys(feature.properties || {})))].slice(0, 8);
+    const tool = operation === 'schema' ? { name: 'list_layers', arguments: {} }
+      : operation === 'features' ? { name: 'read_features', arguments: { ...table, fields: columns, where, limit, descending, ...(orderBy ? { order_by: orderBy } : {}) } }
+        : { name: 'run_command', arguments: { command: 'table.statistics', params: { ...table, field } } };
+    const input = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: tool }) + '\n';
+    const { stdout } = await native(['mcp', '--data', filename], { input, signal, home: directory });
+    const reply = stdout.trim().split('\n').map(line => JSON.parse(line)).find(value => value.id === 1);
+    if (reply?.error || reply?.result?.isError || !reply?.result?.content?.[0]?.text) throw fail(422, 'Native read failed');
+    const result = JSON.parse(reply.result.content[0].text);
+    if (operation !== 'schema') return result;
+    const item = result.layers?.[0] || result.tables?.[0] || {};
+    // Native summaries use display labels; keep field names separate from their types for tool calls.
+    const schema = (item.fields || []).map(label => {
+      const match = /^(.*) \(([^()]+)\)$/.exec(label);
+      return { name: match ? match[1] : label, type: match ? match[2] : null };
+    });
+    return { features: item.features ?? geojson.features.length, fields: schema, extent: item.extent || null, type: item.type || null };
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
 }
 
 export async function engineInfo() {

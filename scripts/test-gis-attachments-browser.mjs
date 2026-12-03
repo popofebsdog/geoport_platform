@@ -123,6 +123,37 @@ async function fitDialog(dialog) {
   }), true, 'Dialog fits the viewport');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'No horizontal page overflow');
 }
+async function sharedFeatureEvent(layerId, featureId, event) {
+  await page.locator('.shared-gis').evaluate((el, { layerId, featureId, event }) => {
+    const vm = el.__vueParentComponent.proxy;
+    let found = false;
+    vm.displays[layerId].eachLayer(layer => {
+      const properties = layer.feature?.properties;
+      if (String(properties?.__geoport_uid ?? properties?.ProfileId) === featureId) {
+        found = true; layer.fire(event, { latlng: layer.getLatLng?.() || layer.getBounds().getCenter() });
+      }
+    });
+    if (!found) throw new Error('Saved public feature not found');
+  }, { layerId, featureId, event });
+}
+async function sharedHover(layerId, featureId, description) {
+  await page.waitForFunction(() => { const map = document.querySelector('.shared-gis').__vueParentComponent.proxy.map; return !map._animatingZoom && !map._panAnim?._inProgress; });
+  await page.waitForTimeout(350);
+  const before = await page.locator('.shared-gis').evaluate(el => JSON.stringify(el.__vueParentComponent.proxy.selected));
+  await sharedFeatureEvent(layerId, featureId, 'mouseover');
+  const preview = page.locator('.shared-gis-hover-preview');
+  await preview.waitFor();
+  await page.waitForFunction(() => document.querySelector('.shared-gis-hover-preview img')?.naturalWidth > 0);
+  assert.equal(await preview.locator('.shared-hover-caption p').textContent(), description);
+  assert.equal(await page.locator('.shared-gis').evaluate(el => JSON.stringify(el.__vueParentComponent.proxy.selected)), before, 'Hover never changes the selected feature');
+  assert.equal(await page.getByRole('dialog', { name: '照片預覽', exact: true }).count(), 0);
+  assert.equal(await page.locator('.leaflet-tooltip').filter({ hasText: '未命名圖徵' }).count(), 0);
+  assert.equal(await preview.evaluate(el => {
+    const box = el.getBoundingClientRect(), map = el.closest('.shared-gis-canvas').getBoundingClientRect();
+    return box.left >= Math.max(0, map.left) && box.right <= Math.min(innerWidth, map.right) + 1 && box.top >= Math.max(0, map.top) && box.bottom <= Math.min(innerHeight, map.bottom) + 1;
+  }), true, 'Public hover image and caption fit map and viewport');
+  return preview.locator('img').getAttribute('src');
+}
 async function coordinate(type, crs, text, label) {
   await page.getByRole('button', { name: '輸入座標', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: '輸入座標', exact: true });
@@ -309,6 +340,12 @@ try {
   const share = (await request(`${publication}/shares`, { method: 'POST', body: {}, expected: 201 })).data;
   assert.ok(share.token && share.id);
   const guest = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  await guest.addCookies([{ name: 'acceptance-sentinel', value: 'must-not-be-sent', url: 'http://127.0.0.1:5179' }]);
+  await guest.addInitScript(() => {
+    window.acceptanceRevoked = [];
+    const revoke = URL.revokeObjectURL.bind(URL);
+    URL.revokeObjectURL = url => { window.acceptanceRevoked.push(url); revoke(url); };
+  });
   await guest.route('**/*', route => new URL(route.request().url()).hostname === '127.0.0.1' ? route.continue() : route.abort());
   const privatePage = page;
   page = await guest.newPage(); page.setDefaultTimeout(45000);
@@ -323,6 +360,33 @@ try {
   await openChart(row.locator('.attachment-panel'), 'Layer GNSS', 'public-layer-chart.png');
   await page.getByRole('button', { name: '關閉圖表', exact: true }).click();
   await page.getByRole('button', { name: `縮放至 ${name}`, exact: true }).click();
+  const hoverDescription = 'Feature photo survey evidence';
+  const featureBeforeHover = await list(featureId);
+  const hoverUrl = await sharedHover(layerId, featureId, hoverDescription);
+  await page.screenshot({ path: path.join(output, 'public-modern-hover.png') });
+  await sharedFeatureEvent(layerId, featureId, 'mouseout');
+  await page.locator('.shared-gis-hover-preview').waitFor({ state: 'hidden' });
+  assert.equal(await page.evaluate(url => window.acceptanceRevoked.includes(url), hoverUrl), true, 'Mouseout revokes the anonymous hover blob');
+  await sharedFeatureEvent(layerId, featureId, 'mouseover');
+  await sharedFeatureEvent(layerId, featureId, 'mouseout');
+  await page.waitForTimeout(350);
+  assert.equal(await page.locator('.shared-gis-hover-preview').count(), 0, 'Leaving before 220ms cannot produce a late preview');
+  await sharedHover(layerId, featureId, hoverDescription);
+  await row.getByRole('checkbox').uncheck();
+  await page.locator('.shared-gis-hover-preview').waitFor({ state: 'hidden' });
+  await row.getByRole('checkbox').check();
+  await page.waitForFunction(id => Boolean(document.querySelector('.shared-gis').__vueParentComponent.proxy.displays[id]) && !document.querySelector('.shared-gis').__vueParentComponent.proxy.pending[id], layerId);
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator('.shared-gis-map').scrollIntoViewIfNeeded();
+    await page.getByRole('button', { name: `縮放至 ${name}`, exact: true }).click();
+    await page.locator('.shared-gis-map').scrollIntoViewIfNeeded();
+    await sharedHover(layerId, featureId, hoverDescription);
+    await page.screenshot({ path: path.join(output, `public-modern-hover-mobile-${width}.png`) });
+    await sharedFeatureEvent(layerId, featureId, 'mouseout');
+  }
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await sharedHover(layerId, featureId, hoverDescription);
   await page.locator('.shared-gis').evaluate((el, { layerId, featureId }) => {
     el.__vueParentComponent.proxy.displays[layerId].eachLayer(layer => {
       const properties = layer.feature?.properties;
@@ -330,9 +394,12 @@ try {
     });
   }, { layerId, featureId });
   await page.getByRole('dialog', { name: '照片預覽', exact: true }).waitFor();
+  assert.equal(await page.locator('.shared-gis-hover-preview').count(), 0, 'Click replaces hover with the existing large gallery');
   await page.waitForFunction(() => [...document.querySelectorAll('dialog img')].some(image => image.complete && image.naturalWidth > 0));
   await page.screenshot({ path: path.join(output, 'public-mapped-feature-attachment.png') });
   await page.getByRole('button', { name: '關閉照片預覽', exact: true }).click();
+  assert.deepEqual(await list(featureId), featureBeforeHover, 'Anonymous hover and gallery do not mutate attachment records');
+  passed('anonymous modern-photo hover, description, no unnamed tooltip, delayed mouseout cleanup, toggle, mobile bounds and direct gallery');
   await openChart(page.locator('.shared-gis-details .attachment-panel'), 'Feature GNSS', 'public-feature-chart.png');
   assert.equal(await page.getByRole('button', { name: '編輯圖表設定', exact: true }).count(), 0);
   await page.getByRole('button', { name: '關閉圖表', exact: true }).click();
@@ -397,7 +464,11 @@ try {
 } catch (error) {
   await page?.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
   // Do not dump fixtures, request headers, storage, or token-bearing URLs on failure.
-  console.error(JSON.stringify({ passed: false, failure: error.message.split('\nCall log:')[0], checks, errors }));
+  const hover = await page?.locator('.shared-gis').evaluate(el => {
+    const vm = el.__vueParentComponent.proxy;
+    return { pendingTimer: !!vm.hoverTimer, aborted: vm.hoverController?.signal.aborted, hasPhoto: !!vm.hoverPhoto, selected: !!vm.selected, moving: !!vm.map?._animatingZoom };
+  }).catch(() => null);
+  console.error(JSON.stringify({ passed: false, failure: error.message.split('\nCall log:')[0], checks, errors, hover }));
   process.exitCode = 1;
 } finally {
   await browser?.close().catch(() => {});

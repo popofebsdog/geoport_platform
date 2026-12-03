@@ -40,7 +40,9 @@ export async function authenticate(req, res, next) {
     }
     const measurement = user.role === 'viewer' && req.method === 'POST' &&
       /^\/api\/gis\/[a-f\d-]{36}\/tools\/measure\/?$/i.test((req.originalUrl || '').split('?')[0]);
-    if (!measurement && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['admin', 'editor'].includes(user.role)) {
+    const assistantQuery = user.role === 'viewer' && req.method === 'POST' &&
+      /^\/api\/gis-assistant\/[a-f\d-]{36}\/chat\/?$/i.test((req.originalUrl || '').split('?')[0]);
+    if (!measurement && !assistantQuery && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['admin', 'editor'].includes(user.role)) {
       return res.status(403).json({ success: false, message: '瀏覽者僅能檢視資料，無法修改' });
     }
     req.user = { userId: user.user_id, username: user.username, role: user.role };

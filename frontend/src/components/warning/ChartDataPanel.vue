@@ -4,6 +4,7 @@
       <div class="command-title">
         <span class="eyebrow">即時戰情</span>
         <strong>{{ regionName || '預警監測' }}</strong>
+        <small v-if="managedEnabled" class="managed-version">{{ managedSettings?.publishedVersion ? `規則 v${managedSettings.publishedVersion}` : '規則未發布' }}</small>
       </div>
       <div class="command-status">
         <span
@@ -17,6 +18,7 @@
         </span>
       </div>
     </div>
+    <p v-if="managedEnabled && managedError" class="managed-error" role="alert">{{ managedError }}</p>
 
     <div class="command-grid">
       <section class="monitor-card" :class="isDarkMode ? 'is-dark' : ''">
@@ -56,7 +58,7 @@
             <span>雨量</span>
             <small>累積 / 時雨量</small>
           </div>
-          <div class="threshold-inputs" :class="isDarkMode ? 'is-dark' : ''">
+          <div v-if="!managedEnabled" class="threshold-inputs" :class="isDarkMode ? 'is-dark' : ''">
             <label>
               黃
               <input
@@ -82,6 +84,7 @@
               <span>mm</span>
             </label>
           </div>
+          <div v-else class="managed-thresholds"><span>黃 {{ rainfallThresholds.yellow ?? '—' }} mm</span><span>紅 {{ rainfallThresholds.red ?? '—' }} mm</span></div>
         </div>
         <div class="monitor-card-body integrated-card chart-content">
           <div class="metric-board">
@@ -156,6 +159,7 @@
 <script>
 import api from '@/services/api';
 import { getMonitoringState } from '@/utils/monitoringData.js';
+import { managedStatus, managedChartPayload } from '@/services/warningMonitoringView.js';
 import MicroseismicChart from './charts/MicroseismicChart.vue';
 import RainfallChart from './charts/RainfallChart.vue';
 import StrongMotionChart from './charts/StrongMotionChart.vue';
@@ -169,6 +173,8 @@ export default {
   },
   inject: ['isDarkMode'],
   props: {
+    managedMonitoring: { type: Boolean, default: () => import.meta.env.VITE_WARNING_MANAGEMENT_ENABLED !== 'false' },
+    managementRevision: { type: Number, default: 0 },
     variant: {
       type: String,
       default: 'full'
@@ -208,10 +214,14 @@ export default {
       rainfallMaxDate: today,
       // 雨量警戒閾值（per region, persisted to localStorage）
       rainfallThresholds: { yellow: 20, red: 40 },
+      managedSettings: null, managedSources: {}, managedError: '', managedRequestId: 0,
+      managedController: null, managedRefreshTimer: null, managedLoad: null,
     };
   },
   computed: {
+    managedEnabled() { return this.managedMonitoring && Boolean(this.regionId); },
     shouldShowStrongMotion() {
+      if (this.managedEnabled) return Boolean(this.managedSettings?.published?.sources?.earthquake?.enabled);
       const name = this.regionName || ''
       return name.includes('臺7線') || name.includes('台7線') || 
              name.includes('台7') || name.includes('臺7')
@@ -314,6 +324,7 @@ export default {
     }
   },
   watch: {
+    managementRevision() { if (this.managedEnabled) { this.clearAllData(); this.loadManagedMonitoring(); } },
     rainfallDate() {
       this.loadSingleChartData('chart2');
     },
@@ -321,7 +332,7 @@ export default {
     regionId: {
       immediate: true,
       handler(newVal, oldVal) {
-        if (newVal) this.loadRainfallThresholds(newVal);
+        if (newVal && !this.managedEnabled) this.loadRainfallThresholds(newVal);
         
         // 當 regionId 改變時（包括從有到無），先清除舊數據和定時器
         if (oldVal !== newVal) {
@@ -376,6 +387,55 @@ export default {
     }
   },
   methods: {
+    async loadManagedMonitoring() {
+      if (!this.managedEnabled) return;
+      if (this.managedLoad) return this.managedLoad;
+      clearTimeout(this.managedRefreshTimer);
+      const id = this.regionId, requestId = ++this.managedRequestId;
+      const controller = new AbortController();
+      this.managedController = controller;
+      const current = () => id === this.regionId && requestId === this.managedRequestId && !controller.signal.aborted;
+      this.loading = { chart1: true, chart2: true, chart3: true };
+      this.managedError = '';
+      const root = `/warning-management/regions/${encodeURIComponent(id)}`;
+      this.managedLoad = (async () => {
+        try {
+          const [settings, monitoring] = await Promise.all([
+            api.get(`${root}/settings`, { signal: controller.signal }), api.get(`${root}/monitoring`, { signal: controller.signal })
+          ]);
+          if (!current()) return;
+          if (!settings.success || !monitoring.success) throw new Error(settings.message || monitoring.message || '無法取得正式監測設定');
+          // Concurrent reads can straddle a publication; never apply a mixed pair.
+          if (settings.data.publishedVersion !== monitoring.data.settingsVersion) {
+            this.managedSettings = null;
+            this.managedSources = {};
+            this.rainfallThresholds = { yellow: null, red: null };
+            throw new Error('警戒規則與監測資料版本不一致，等待下次更新');
+          }
+          this.managedSettings = settings.data;
+          this.managedSources = monitoring.data.sources || {};
+          const rules = settings.data.published?.rules?.rainfall;
+          this.rainfallThresholds = { yellow: rules?.enabled ? rules.yellow : null, red: rules?.enabled ? rules.red : null };
+          for (const [key, kind] of [['chart1', 'microseismic'], ['chart2', 'rainfall'], ['chart3', 'earthquake']]) {
+            this.chartData[key] = managedChartPayload(this.managedSources[kind]);
+          }
+        } catch (error) {
+          if (!current()) return;
+          this.managedError = error.response?.data?.message || error.message || '監測資料讀取失敗';
+          for (const [key, kind] of [['chart1', 'microseismic'], ['chart2', 'rainfall'], ['chart3', 'earthquake']]) {
+            this.managedSources[kind] = { ...this.managedSources[kind], dataStatus: 'error' };
+            this.chartData[key] = managedChartPayload(this.managedSources[kind]);
+          }
+        } finally {
+          if (current()) {
+            this.loading = { chart1: false, chart2: false, chart3: false };
+            this.managedLoad = null;
+            this.managedRefreshTimer = setTimeout(() => this.loadManagedMonitoring(), 15000);
+          }
+        }
+      })();
+      return this.managedLoad;
+    },
     withAvailableMetrics(metrics, data) {
       const state = getMonitoringState(data);
       return metrics.map(metric => ({ ...metric,
@@ -390,6 +450,7 @@ export default {
       return null;
     },
     resolveMicroseismicStatus(data) {
+      if (this.managedEnabled) return managedStatus('microseismic', this.managedSources.microseismic, this.managedSettings?.published);
       const unavailable = this.unavailableStatus(data, 'chart1');
       if (unavailable) return unavailable;
 
@@ -406,6 +467,7 @@ export default {
       return { level: 'normal', text: '正常' };
     },
     resolveRainfallStatus(data) {
+      if (this.managedEnabled) return managedStatus('rainfall', this.managedSources.rainfall, this.managedSettings?.published);
       const unavailable = this.unavailableStatus(data, 'chart2');
       if (unavailable) return unavailable;
 
@@ -425,6 +487,7 @@ export default {
       return { level: 'normal', text: '正常' };
     },
     resolveStrongMotionStatus(data) {
+      if (this.managedEnabled) return managedStatus('earthquake', this.managedSources.earthquake, this.managedSettings?.published);
       if (!this.shouldShowStrongMotion) return { level: 'unknown', text: '未啟用' };
       const unavailable = this.unavailableStatus(data, 'chart3');
       if (unavailable) return unavailable;
@@ -484,6 +547,7 @@ export default {
       return '0-2';
     },
     async loadChartData() {
+      if (this.managedEnabled) return this.loadManagedMonitoring();
       if (!this.regionId && !this.regionCode) return;
       const keys = this.shouldShowStrongMotion ? ['chart1', 'chart2', 'chart3'] : ['chart1', 'chart2'];
       // Each request publishes its own result; this wait is only for callers of refresh().
@@ -507,6 +571,7 @@ export default {
     },
     // 載入單個圖表的數據
     async loadSingleChartData(chartKey) {
+      if (this.managedEnabled) return this.loadManagedMonitoring();
       if (!this.regionId && !this.regionCode) return;
       const region = this.regionId || this.regionCode;
       const requestId = ++this.chartRequestIds[chartKey];
@@ -541,6 +606,14 @@ export default {
     },
     // 清除所有數據和定時器
     clearAllData() {
+      this.managedRequestId += 1;
+      this.managedController?.abort();
+      clearTimeout(this.managedRefreshTimer);
+      this.managedRefreshTimer = null;
+      this.managedLoad = null;
+      this.managedSettings = null;
+      this.managedSources = {};
+      this.managedError = '';
       Object.keys(this.chartRequestIds).forEach(key => { this.chartRequestIds[key] += 1; });
       this.chartData = {
         chart1: null,
@@ -590,6 +663,7 @@ export default {
       } catch { this.rainfallThresholds = { yellow: 20, red: 40 }; }
     },
     setRainfallThreshold(type, rawValue) {
+      if (this.managedEnabled) return;
       const value = Math.max(0, Number.parseInt(rawValue, 10) || 0);
       const thresholds = { ...this.rainfallThresholds, [type]: value };
 
@@ -613,9 +687,12 @@ export default {
 </script>
 
 <style scoped>
+.managed-version, .managed-thresholds { font-size: 12px; color: inherit; }
+.managed-thresholds { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.managed-error { margin: 0; padding: 8px; color: #b91c1c; background: #fef2f2; font-size: 12px; overflow-wrap: anywhere; }
 .chart-data-panel {
-  display: grid;
-  grid-template-rows: auto minmax(0, 1fr);
+  display: flex;
+  flex-direction: column;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -723,10 +800,11 @@ export default {
 
 .command-grid {
   display: grid;
+  flex: 1;
   grid-template-columns: minmax(0, 1fr);
   grid-template-rows: repeat(3, minmax(0, 1fr));
   gap: 8px;
-  height: 100%;
+  height: auto;
   min-height: 0;
   overflow: hidden;
 }
@@ -738,7 +816,7 @@ export default {
 .chart-data-panel.is-summary .command-grid {
   grid-template-columns: repeat(3, minmax(0, 1fr));
   grid-template-rows: minmax(0, 1fr);
-  height: 100%;
+  height: auto;
   min-height: 0;
   gap: 8px;
 }

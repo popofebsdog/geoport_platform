@@ -145,6 +145,7 @@
               <span v-if="currentAlertLights.length === 0" class="light-empty">尚無燈號</span>
             </div>
           </div>
+          <p v-if="warningManagementEnabled && managedLayerError" class="warning-layer-error" role="alert">{{ managedLayerError }}</p>
 
           <div class="ew-map-pad w-full h-full p-1.5"
                :class="isDarkMode ? 'bg-slate-900' : 'bg-slate-50'">
@@ -165,13 +166,14 @@
                 @toggle-mileage-label="toggleMileageLabels"
               />
               <InSARLayer
-                v-if="$refs.projectMap && $refs.projectMap.map && monitoringLayers.insar"
+                v-if="!warningManagementEnabled && $refs.projectMap && $refs.projectMap.map && monitoringLayers.insar"
                 :map="$refs.projectMap.map"
                 :is-active="showRadar"
                 :data-path="monitoringLayers.insar?.fileUrl"
                 :show-legend="true"
                 :sidebar-expanded="false"
               />
+              <InSARLayer v-if="warningManagementEnabled" ref="managedInSAR" :is-active="false" :show-legend="false" />
             </div>
           </div>
         </section>
@@ -194,6 +196,8 @@
             :region-code="selectedRegionCode"
             :region-id="selectedRegionId"
             :region-name="currentRegionName"
+            :managed-monitoring="warningManagementEnabled"
+            :management-revision="managementRevision"
             ref="chartDataPanel"
             @status-summary-changed="handleMonitorStatusChanged"
           />
@@ -391,13 +395,15 @@
     />
 
     <!-- 地區資料管理面板 -->
-    <RegionManagePanel
+    <component :is="warningManagementEnabled ? 'RegionManagePanel' : 'LegacyRegionManagePanel'"
       v-if="showManagePanel && selectedRegionId"
+      ref="regionManager"
       :region-id="selectedRegionId"
       :region-code="selectedRegionCode"
       :region-name="currentRegionName"
       @close="showManagePanel = false"
       @layers-updated="onLayersUpdated"
+      @settings-updated="managementRevision++"
     />
   </div>
 </template>
@@ -406,12 +412,15 @@
 import ProjectPublicationActions from '@/components/project/ProjectPublicationActions.vue'
 import { apiUrl, fetchWithAccount as fetch } from '@/utils/urls.js'
 import L from 'leaflet'
+import { markRaw } from 'vue'
+import { WarningLayerDisplay, activeWarningLayers } from '@/services/warningLayerDisplay.js'
 import proj4 from 'proj4'
 import ProjectMap from '@/components/project/ProjectMap.vue'
 import RegionSelector from '@/components/warning/RegionSelector.vue'
 import ChartDataPanel from '@/components/warning/ChartDataPanel.vue'
 import CreateRegionProject from '@/components/warning/CreateRegionProject.vue'
 import RegionManagePanel from '@/components/warning/RegionManagePanel.vue'
+import LegacyRegionManagePanel from '@/components/warning/LegacyRegionManagePanel.vue'
 import RoutineInspectionModal from '@/components/warning/RoutineInspectionModal.vue'
 import SpecialInspectionModal from '@/components/warning/SpecialInspectionModal.vue'
 import InspectionRecordsView from '@/components/warning/InspectionRecordsView.vue'
@@ -435,6 +444,9 @@ proj4.defs('EPSG:4326', '+proj=longlat +datum=WGS84 +no_defs') // WGS84
 
 export default {
   name: 'EarlyWarning',
+  beforeRouteLeave() {
+    return this.$refs.regionManager?.confirmDiscard?.() ?? true
+  },
   components: {
     ProjectPublicationActions,
     ProjectMap,
@@ -446,13 +458,15 @@ export default {
     InspectionRecordsView,
     AlertLightConfirmModal,
     InSARLayer,
-    RegionManagePanel
+    RegionManagePanel,
+    LegacyRegionManagePanel
   },
   inject: { isDarkMode: { default: false }, canEdit: { default: true } },
   data() {
     return {
       selectedRegionCode: null, // 用于 API 调用（region_code）
       selectedRegionId: null, // 用于标识选中的项目（region_id）
+      managementRevision: 0,
       currentRegionName: '預警分析',
       regions: [],
       showCreateRegionProject: false,
@@ -477,6 +491,7 @@ export default {
       },
       // 監測圖資（從 API 取得，key = layer_type）
       monitoringLayers: {},
+      managedLayerList: [], managedLayerError: '', managedLayerDisplay: null, managedLayerSignature: '',
       monitoringLayersRequestId: 0,
       mapRequestId: 0,
       pointColorsRequestId: 0,
@@ -537,6 +552,7 @@ export default {
     },
   watch: {},
   computed: {
+    warningManagementEnabled() { return import.meta.env.VITE_WARNING_MANAGEMENT_ENABLED !== 'false' },
     visibleAlertLights() {
       return this.currentAlertLights.slice(0, 6)
     },
@@ -552,7 +568,7 @@ export default {
       if (this.alertLightSummary.yellow > 0 || this.monitorStatusSummary.some(item => item.level === 'medium')) return 'medium'
       if (!this.selectedRegionCode) return 'unknown'
       const active = this.monitorStatusSummary.filter(item => item.enabled !== false)
-      if (active.length < 2 || active.some(item => item.level === 'unknown')) return 'unknown'
+      if ((this.warningManagementEnabled ? active.length === 0 : active.length < 2) || active.some(item => item.level === 'unknown')) return 'unknown'
       return 'normal'
     },
     overallRiskLabel() {
@@ -669,6 +685,10 @@ export default {
   },
   methods: {
     resetRegionMap() {
+      this.managedLayerDisplay?.clear();
+      this.managedLayerSignature = '';
+      this.managedLayerList = [];
+      this.managedLayerError = '';
       this.monitoringLayersRequestId += 1;
       this.mapRequestId += 1;
       this.pointColorsRequestId += 1;
@@ -689,6 +709,8 @@ export default {
       this.currentRoadGeoJSON = null;
     },
     async handleRegionChanged(regionInfo) {
+      if (this.$refs.regionManager?.confirmDiscard && !this.$refs.regionManager.confirmDiscard()) return;
+      this.showManagePanel = false;
       // regionInfo 可能是字符串（向后兼容）或对象 {region_id, region_code, region}
       let regionCode = null;
       let regionId = null;
@@ -791,6 +813,7 @@ export default {
       if (!isCurrent()) return;
 
       // 獲取地區資訊
+      if (this.warningManagementEnabled) this.syncManagedLayerDisplay();
       const region = this.selectedRegionId
         ? this.regions.find(r => r.region_id === this.selectedRegionId)
         : this.regions.find(r => r.region_code === regionCode);
@@ -861,13 +884,12 @@ export default {
 
           return
         }
-        const response = await fetch(roadLayer.fileUrl);
-        if (!response.ok) throw new Error(`載入 GeoJSON 失敗: ${response.statusText}`);
-        const geojsonData = await response.json();
+        const geojsonData = await this.loadWarningGeoJSON(roadLayer);
         if (!isCurrent()) return;
 
         // 過濾出選中路線和工務段的數據
         const filteredFeatures = geojsonData.features.filter(feature => {
+          if (this.warningManagementEnabled) return this.isManagedMileageFeature(feature, roadSection, workSection);
           if (feature.properties?.公路編 !== roadSection) return false;
           if (workSection) return feature.properties?.工務段 === workSection;
           return true;
@@ -908,6 +930,7 @@ export default {
     },
     // 地圖準備完成事件處理
     onMapReady(map) {
+      if (this.warningManagementEnabled) this.syncManagedLayerDisplay(map);
       
       // 監聽地圖縮放事件
       map.on('zoomend', () => {
@@ -1002,6 +1025,20 @@ export default {
       this.monitoringLayers = {}
       if (!regionCode && !this.selectedRegionId) return
       try {
+        if (this.warningManagementEnabled && this.selectedRegionId) {
+          const res = await fetch(apiUrl(`/warning-management/regions/${encodeURIComponent(this.selectedRegionId)}/layers`))
+          const json = await res.json()
+          if (requestId !== this.monitoringLayersRequestId) return
+          if (!res.ok || !json.success || !Array.isArray(json.data?.layers)) throw new Error(json.message || '常駐圖資清單無法讀取')
+          this.managedLayerList = json.data.layers
+          const primary = {}
+          for (const layer of activeWarningLayers(this.managedLayerList)) if (!primary[layer.purpose]) primary[layer.purpose] = { ...layer, managed: true,
+            fileUrl: apiUrl(`/warning-management/regions/${encodeURIComponent(this.selectedRegionId)}/layers/${encodeURIComponent(layer.id)}/data`) }
+          this.monitoringLayers = primary
+          this.managedLayerError = ''
+          this.syncManagedLayerDisplay()
+          return
+        }
         const path = this.selectedRegionId
           ? `/warning-regions/id/${encodeURIComponent(this.selectedRegionId)}/layers`
           : `/warning-regions/${encodeURIComponent(regionCode)}/layers`
@@ -1020,8 +1057,37 @@ export default {
         }
       } catch (e) {
 
-        if (requestId === this.monitoringLayersRequestId) this.monitoringLayers = {}
+        if (requestId === this.monitoringLayersRequestId) {
+          this.monitoringLayers = {}
+          if (this.warningManagementEnabled) { this.managedLayerError = '常駐圖資無法讀取，請檢查管理服務'; this.managedLayerDisplay?.clear() }
+        }
       }
+    },
+    syncManagedLayerDisplay(map = this.$refs.projectMap?.map) {
+      if (!map || !this.selectedRegionId) return;
+      if (!this.managedLayerDisplay || this.managedLayerDisplay.map !== map) {
+        this.managedLayerDisplay?.clear();
+        this.managedLayerDisplay = markRaw(new WarningLayerDisplay(map, { onError: message => { this.managedLayerError = message },
+          onInSAR: feature => this.$refs.managedInSAR?.showTimeSeries(feature.properties || {}),
+          onVisibility: (purpose, visible) => { if (purpose === 'insar') this.showRadar = visible; if (purpose === 'hotspot') this.showDisasterHeatmap = visible } }));
+        this.managedLayerSignature = '';
+      }
+      const signature = JSON.stringify([this.selectedRegionId, this.managedLayerList]);
+      if (signature === this.managedLayerSignature) return;
+      this.managedLayerDisplay.update(this.selectedRegionId, this.managedLayerList, this.monitoringLayers.road?.id);
+      this.managedLayerSignature = signature;
+    },
+    async loadWarningGeoJSON(layer) {
+      if (layer.managed && this.managedLayerDisplay) return (await this.managedLayerDisplay.data(layer.id)).geojson;
+      const response = await fetch(layer.fileUrl);
+      if (!response.ok) throw new Error(`載入 GeoJSON 失敗: ${response.status}`);
+      const body = await response.json();
+      return layer.managed ? body.data?.geojson : body;
+    },
+    isManagedMileageFeature(feature, roadSection, workSection) {
+      const properties = feature.properties || {};
+      return feature.geometry?.type === 'Point' && Boolean(properties.里程數) &&
+        (!properties.公路編 || properties.公路編 === roadSection) && (!workSection || !properties.工務段 || properties.工務段 === workSection);
     },
     toggleHighwayMileage() {
       this.highwayMileageVisible = !this.highwayMileageVisible
@@ -1081,12 +1147,11 @@ export default {
         // 從監測圖資 API 取得道路線形
         const roadLayer = this.monitoringLayers?.road
         if (!roadLayer) {  return }
-        const response = await fetch(roadLayer.fileUrl);
-        if (!response.ok) throw new Error(`載入 GeoJSON 失敗: ${response.statusText}`);
-        const geojsonData = await response.json();
+        const geojsonData = await this.loadWarningGeoJSON(roadLayer);
         
         // 過濾出選中路線和工務段的數據（只顯示該工務段的數據）
         const filteredFeatures = geojsonData.features.filter(feature => {
+          if (this.warningManagementEnabled) return this.isManagedMileageFeature(feature, roadSection, workSection);
           const matchesRoad = feature.properties?.公路編 === roadSection;
           if (!matchesRoad) return false;
           
@@ -1644,6 +1709,7 @@ export default {
         const restoreHeatmap = this.showDisasterHeatmap
         await this.fetchMonitoringLayers(this.selectedRegionCode)
         if (regionId !== this.selectedRegionId || regionCode !== this.selectedRegionCode) return
+        if (this.warningManagementEnabled) { await this.updateMapForRegion(regionCode, true); this.updateMapControls(this.currentRegionName); return }
         this.removeHeatmapTiff()
         this.showDisasterHeatmap = restoreHeatmap && Boolean(this.monitoringLayers.hotspot)
         if (this.showDisasterHeatmap) await this.loadHeatmapTiff()
@@ -2272,6 +2338,7 @@ export default {
     toggleRadar() {
       if (!this.radarToolAvailable) return
       this.showRadar = !this.showRadar
+      if (this.warningManagementEnabled) { this.managedLayerDisplay?.setPurposeVisible('insar', this.showRadar); return }
       
       if (this.radarControl && this.radarControl.updateButton) {
         this.radarControl.updateButton()
@@ -2294,9 +2361,9 @@ export default {
       const name = regionName || ''
       
       // 判斷應該顯示哪些按鈕
-      const shouldShowHeatmap = name.includes('臺8線') || name.includes('台8線') || 
+      const shouldShowHeatmap = this.warningManagementEnabled ? Boolean(this.monitoringLayers.hotspot) : name.includes('臺8線') || name.includes('台8線') ||
                                 name.includes('臨37') || name.includes('临37')
-      const shouldShowRadar = name.includes('臺7線') || name.includes('台7線') || 
+      const shouldShowRadar = this.warningManagementEnabled ? Boolean(this.monitoringLayers.insar) : name.includes('臺7線') || name.includes('台7線') ||
                               name.includes('台7') || name.includes('臺7')
       
       // 移除現有的按鈕
@@ -2337,6 +2404,7 @@ export default {
       if (!this.heatmapToolAvailable) return
       if (!this.$refs.projectMap?.map) return
       this.showDisasterHeatmap = !this.showDisasterHeatmap
+      if (this.warningManagementEnabled) { this.managedLayerDisplay?.setPurposeVisible('hotspot', this.showDisasterHeatmap); return }
       
       if (this.showDisasterHeatmap) {
         // 顯示：加載 GeoTIFF 圖層（Hitmap.tif）
@@ -2350,6 +2418,7 @@ export default {
     
     // 加載熱點圖 GeoTIFF
     async loadHeatmapTiff() {
+      if (this.warningManagementEnabled) { this.managedLayerDisplay?.setPurposeVisible('hotspot', this.showDisasterHeatmap); return }
       if (this.isLoadingHeatmap || this.heatmapTiffLayer) {
         return
       }
@@ -3010,6 +3079,7 @@ export default {
 </script>
 
 <style scoped>
+.warning-layer-error { position: absolute; top: 44px; left: 12px; right: 12px; z-index: 500; margin: 0; padding: 8px; font-size: 12px; color: #991b1b; background: #fef2f2; overflow-wrap: anywhere; }
 /* ── EarlyWarning 主版面：異常優先、空間定位、快速下鑽 ── */
 .ew-root {
   display: grid;

@@ -2,7 +2,9 @@ const isNumber = value => value !== null && value !== undefined && value !== '' 
 
 export function getMonitoringState(data) {
   if (!data) return { available: false, status: 'empty', text: '無資料' };
-  const messages = { error: '來源連線失敗', empty: '無資料', not_configured: '未設定來源' };
+  const messages = { error: '來源連線失敗', empty: '無資料', not_configured: '未設定來源',
+    stale: '資料已過期', disabled: '未啟用', unpublished: '未正式發布', pending: '等待取數',
+    missing: '尚無觀測資料', invalid: '資料驗證失敗', config_changed: '設定已換版，等待取數' };
   const status = data.dataStatus || (data.error ? 'error' : data.dataDensity === 'none' ? 'not_configured' : null);
   if (messages[status]) return { available: false, status, text: messages[status] };
 

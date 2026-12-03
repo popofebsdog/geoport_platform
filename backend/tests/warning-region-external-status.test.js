@@ -162,6 +162,7 @@ test('all external services share a 25 second deadline', async () => {
   expect(deadline).toHaveBeenCalledWith(25000);
   expect(serviceOptions).toHaveLength(3);
   expect(serviceOptions.every(options => options.signal === serviceOptions[0].signal)).toBe(true);
+  expect(serviceOptions.every(options => !Object.hasOwn(options, 'httpClient'))).toBe(true);
 });
 
 test.each([
@@ -197,6 +198,13 @@ test('strong motion uses historical header date instead of fetch timestamp', asy
   const payload = await request('earthquake');
   expectStatus(payload, 'historical', true);
   expect(payload.data).toMatchObject({ sourceDate: startTime, observedAt: startTime, values: [0] });
+});
+
+test('CWA slash-delimited UTC+0 header is not interpreted as local Taiwan time', async () => {
+  const startTime = '2025/12/19-04:23:28.20';
+  getStrongMotionData.mockResolvedValue({ success: true, data: { parsed: { metadata: { startTime }, timeSeries: [{ time: 0, acceleration: 4.2 }] } } });
+  const payload = await request('earthquake');
+  expect(payload.data.observedAt).toBe('2025-12-19T04:23:28.200Z');
 });
 
 test('strong motion summary alone does not fabricate a waveform', async () => {

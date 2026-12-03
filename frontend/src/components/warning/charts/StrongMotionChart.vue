@@ -17,6 +17,7 @@
     </div>
     
     <div v-else class="relative w-full h-full motion-content">
+      <p v-if="data.monitoringNotice" class="monitoring-notice" :class="{ 'is-dark': isDarkMode }" role="status">{{ data.monitoringNotice }}</p>
       <small v-if="data.parsed?.metadata?.startTime" class="event-caption" :class="{ 'is-dark': isDarkMode }">{{ getChartTitle() }}</small>
       <div class="motion-plot">
         <canvas ref="chartCanvas" class="w-full h-full"></canvas>
@@ -469,6 +470,8 @@ export default {
 </script>
 
 <style scoped>
+.monitoring-notice { flex-shrink: 0; margin: 0; color: #475569; font-size: 12px; line-height: 16px; text-align: center; overflow-wrap: anywhere; }
+.monitoring-notice.is-dark { color: #cbd5e1; }
 .strong-motion-chart {
   position: relative;
   min-height: 0;

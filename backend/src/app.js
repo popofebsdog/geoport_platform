@@ -25,6 +25,10 @@ import warningRegionsRoutes from './routes/warningRegions.js';
 import spatialLayersRoutes from './routes/spatialLayers.js';
 import adminRoutes from './routes/admin.js';
 import gisRoutes from './routes/gis.js';
+import gisAssistantRoutes from './routes/gisAssistant.js';
+import { createWarningManagementRouter } from './routes/warningManagement.js';
+import warningManagedLayers from './routes/warningManagedLayers.js';
+import { getMonitoring, trialSettings, testSource, startWarningMonitoring } from './services/warningMonitoringService.js';
 
 // 導入中間件
 import { errorHandler } from './middleware/errorHandler.js';
@@ -93,6 +97,12 @@ app.use(cors({
   credentials: true
 }));
 app.use('/api/gis', gisRoutes);
+app.use('/api/gis-assistant', gisAssistantRoutes);
+app.use('/api/warning-management', (_req, res, next) => process.env.WARNING_MANAGEMENT_ENABLED === 'false'
+  ? res.status(404).json({ success: false, message: '新版預警管理已停用' }) : next());
+app.use('/api/warning-management/regions/:regionId/layers', warningManagedLayers);
+app.use('/api/warning-management', createWarningManagementRouter({ getMonitoring, trialSettings,
+  testSource: (regionId, { kind, source }) => testSource(regionId, kind, source) }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -178,6 +188,11 @@ if (process.env.NODE_ENV !== 'test') app.listen(PORT, async () => {
     await ensureLocalStorageRoots();
     await testConnection();
     await testPoolConnection();
+    if (process.env.WARNING_MANAGEMENT_ENABLED !== 'false') {
+      const tables = await sequelizeWarningTables();
+      if (tables) startWarningMonitoring();
+      else log.warn('Warning management schema is not installed; collection remains stopped');
+    }
   } catch (error) {
     log.error('Database startup check failed', error);
   }
@@ -192,3 +207,10 @@ process.on('uncaughtException', (error) => {
 });
 
 export default app;
+
+async function sequelizeWarningTables() {
+  const { sequelize } = await import('./config/database.js');
+  const tables = await sequelize.getQueryInterface().showAllTables();
+  return ['warning_region_settings', 'warning_region_setting_versions', 'warning_monitoring_states', 'warning_monitoring_runs',
+    'warning_managed_layers', 'warning_managed_layer_versions'].every(table => tables.includes(table));
+}

@@ -133,9 +133,17 @@ const componentStubs = {
   '@geoman-io/leaflet-geoman-free': '',
   '@geoman-io/leaflet-geoman-free/dist/leaflet-geoman.css': '',
   'leaflet/dist/leaflet.css': '',
-  '@lucide/vue': 'export const ArrowLeft={},Upload={},Plus={},Save={},RefreshCw={},Download={},Trash2={},MapPin={},Waypoints={},Pentagon={},Type={},MousePointer2={},Pencil={},Check={},X={},Layers={},LocateFixed={},Undo2={},Redo2={},Ruler={},SquareDashed={},Crosshair={}'
+  '@lucide/vue': 'export const Bot={},ArrowLeft={},Upload={},Plus={},Save={},RefreshCw={},Download={},Trash2={},MapPin={},Waypoints={},Pentagon={},Type={},MousePointer2={},Pencil={},Check={},X={},Layers={},LocateFixed={},Undo2={},Redo2={},Ruler={},SquareDashed={},Crosshair={}'
 }
 const component = (await loadSource('src/components/project/RustGISLite.vue', {}, undefined, componentStubs)).default
+test('assistant rollback flag hides its launcher without changing existing map tools', async () => {
+  assert.equal(component.computed.assistantEnabled(), false)
+  const enabled = (await loadSource('src/components/project/RustGISLite.vue', { VITE_GIS_AI_ENABLED: 'true' }, undefined, componentStubs)).default
+  assert.equal(enabled.computed.assistantEnabled(), true)
+  const disabled = (await loadSource('src/components/project/RustGISLite.vue', { VITE_GIS_AI_ENABLED: 'false' }, undefined, componentStubs)).default
+  assert.equal(disabled.computed.assistantEnabled(), false)
+  assert.deepEqual(disabled.data().drawingTools.map(item => item.mode), component.data().drawingTools.map(item => item.mode))
+})
 function context() {
   assert.ok(component)
   const vm = { ...component.data(), canEdit: true, project: { projectId: 'p' }, $emit() {}, $refs: {} }

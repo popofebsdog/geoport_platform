@@ -469,11 +469,12 @@ export default {
       this.hasRainSignal = maxValue >= 0.1;
       
       // 有雨量時優先放大資料本身；沒有雨量時才用警戒線當尺度。
-      const thresholdMax = Math.max(this.localThresholds.red, this.localThresholds.yellow);
+      const hasThresholds = Number.isFinite(this.localThresholds.red) && Number.isFinite(this.localThresholds.yellow);
+      const thresholdMax = hasThresholds ? Math.max(this.localThresholds.red, this.localThresholds.yellow) : 1;
       const suggestedMax = maxValue > 0
         ? Math.max(maxValue * 1.5, 1)
         : thresholdMax * 1.2;
-      const showThresholdLines = maxValue === 0 || thresholdMax <= suggestedMax;
+      const showThresholdLines = hasThresholds && (maxValue === 0 || thresholdMax <= suggestedMax);
 
       // 時雨量 0 值不顯示柱子
       const hourlyValuesForDisplay = hourlyValues.map(v => v > 0 ? v : null);
@@ -490,7 +491,7 @@ export default {
       const dark = this.isDarkMode;
       const labelColor = dark ? '#94a3b8' : '#64748b';
       const gridColor = dark ? 'rgba(148,163,184,0.14)' : 'rgba(30,92,138,0.12)';
-      const thresholdAnnotations = model.showThresholdLines
+      const thresholdAnnotations = model.showThresholdLines && Number.isFinite(this.localThresholds.red) && Number.isFinite(this.localThresholds.yellow)
         ? [
             {
               y: this.localThresholds.yellow,

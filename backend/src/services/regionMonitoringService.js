@@ -64,6 +64,9 @@ function externalObservationTime(value, assumeUtc = false) {
   let date;
   if (/^\d{14}\.\d{2}$/.test(value)) {
     date = new Date(Number(value.slice(0, 4)), Number(value.slice(4, 6)) - 1, Number(value.slice(6, 8)), Number(value.slice(8, 10)), Number(value.slice(10, 12)), Number(value.slice(12, 14)), Number(value.slice(15)) * 10);
+  } else if (/^\d{4}\/\d{2}\/\d{2}-\d{2}:\d{2}:\d{2}(?:\.\d+)?$/.test(value)) {
+    // CWA event headers use UTC+0, as labeled by the upstream event summary.
+    date = new Date(value.replace(/^(\d{4})\/(\d{2})\/(\d{2})-/, '$1-$2-$3T') + 'Z');
   } else {
     // The microseismic catalog explicitly labels its timestamps UTC+0.
     let normalized = value.replace(/^(\d{4}-\d{2}-\d{2})-(\d{2})-(\d{2})-(\d{2})$/, '$1T$2:$3:$4Z');
@@ -73,7 +76,7 @@ function externalObservationTime(value, assumeUtc = false) {
   return Number.isNaN(date.getTime()) ? null : date.toISOString();
 }
 
-export async function fetchRegionMonitoring(regionCode, dataType, apiConfig, query = {}) {
+export async function fetchRegionMonitoring(regionCode, dataType, apiConfig, query = {}, transport = {}) {
   const now = new Date();
   try {
     const {
@@ -127,7 +130,8 @@ export async function fetchRegionMonitoring(regionCode, dataType, apiConfig, que
     // 創建帶有正確 baseUrl 的服務實例
     // Share a deadline across all probes and the optional legend, below the UI's 30s timeout.
     const requestOptions = {
-      signal: AbortSignal.timeout(25000)
+      signal: transport.signal || AbortSignal.timeout(25000),
+      ...(transport.httpClient ? { httpClient: transport.httpClient } : {})
     };
     const microseismicService = new MicroseismicApiService(finalMicroseismicEndpoint, requestOptions);
     const rainfallService = new RainfallEarthquakeApiService(finalRainfallEndpoint, requestOptions);
