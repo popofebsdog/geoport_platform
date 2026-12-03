@@ -8,10 +8,11 @@ export const PublicationDisasterPoint = sequelize.define('PublicationDisasterPoi
 }, { tableName: 'disaster_points', timestamps: false, paranoid: false });
 
 export const PublicationMedia = sequelize.define('PublicationMedia', {
-  media_id: { type: DataTypes.UUID, primaryKey: true }, project_id: DataTypes.UUID,
+  media_id: { type: DataTypes.UUID, primaryKey: true, defaultValue: DataTypes.UUIDV4 }, project_id: DataTypes.UUID,
+  file_name: DataTypes.STRING, file_extension: DataTypes.STRING, metadata: DataTypes.JSONB,
   original_name: DataTypes.STRING, storage_path: DataTypes.TEXT, mime_type: DataTypes.STRING,
   file_size: DataTypes.BIGINT, description: DataTypes.TEXT, media_type: DataTypes.STRING,
-  taken_at: DataTypes.DATE, created_at: DataTypes.DATE
+  taken_at: DataTypes.DATE, created_at: { type: DataTypes.DATE, defaultValue: DataTypes.NOW }
 }, { tableName: 'image_records', timestamps: false, paranoid: false });
 
 export const PublicationInspection = sequelize.define('PublicationInspection', {

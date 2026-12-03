@@ -10,12 +10,14 @@ const exec = jest.fn();
 const execFile = jest.fn();
 const client = { query: jest.fn(), release: jest.fn() };
 const createFile = jest.fn();
+const createMedia = jest.fn();
 const projectId = '11111111-1111-4111-8111-111111111111';
 jest.unstable_mockModule('../src/config/database.js', () => ({
   pool: { query, connect: jest.fn(async () => client) },
   sequelize: { define: () => ({}), transaction: async callback => callback({}) }
 }));
 jest.unstable_mockModule('../src/models/DataFile.js', () => ({ DataFile: { create: createFile } }));
+jest.unstable_mockModule('../src/models/PublicationRecords.js', () => ({ PublicationMedia: { create: createMedia } }));
 jest.unstable_mockModule('../src/models/Project.js', () => ({ Project: { findByPk: async () => ({ projectId }) } }));
 jest.unstable_mockModule('dotenv', () => ({ default: { config: jest.fn() } }));
 jest.unstable_mockModule('child_process', () => ({ exec, execFile }));
@@ -28,6 +30,7 @@ beforeEach(async () => {
   jest.resetModules();
   jest.clearAllMocks();
   createFile.mockImplementation(async data => ({ ...data, fileId: 'file', toJSON: () => ({ ...data, fileId: 'file' }) }));
+  createMedia.mockResolvedValue({ media_id: 'media' });
   originalEnv = process.env;
   directory = await fs.mkdtemp(path.join(tmpdir(), 'geoport-storage-'));
   process.env = {
@@ -173,6 +176,19 @@ test.each([
   expect((await fs.stat(destination)).isDirectory()).toBe(true);
 });
 
+test.each([
+  ['childProjectMediaController', 'data'], ['disasterPointController', 'data'],
+  ['temporalDataController', 'temporal'], ['temporalDataEnhancedController', 'temporal']
+])('%s rejects linked upload destinations before creating any directories', async (name, ancestor) => {
+  const outside = path.join(directory, 'outside'); await fs.mkdir(outside);
+  await fs.symlink(outside, path.join(process.env.UPLOADS_ROOT, ancestor));
+  const controller = await import(`../src/controllers/${name}.js`);
+  await expect(new Promise((resolve, reject) => controller.upload.storage.getDestination(
+    { body: {} }, {}, (error, value) => error ? reject(error) : resolve(value)
+  ))).rejects.toThrow();
+  expect(await fs.readdir(outside)).toEqual([]);
+});
+
 test('data upload hashes the absolute file but stores a portable path', async () => {
   const { uploadData } = await import('../src/controllers/dataController.js');
   const filePath = path.join(process.env.UPLOADS_ROOT, 'sample.txt');
@@ -244,11 +260,11 @@ test('new child media stores a relative path but returns an absolute public URL'
   const { uploadChildProjectMedia } = await import('../src/controllers/childProjectMediaController.js');
   query.mockResolvedValue({ rows: [{ media_id: 'media' }] });
   const res = response();
-  await uploadChildProjectMedia({ params: { projectId: 'project' }, files: [{
+  await uploadChildProjectMedia({ params: { projectId }, files: [{
     path: path.join(process.env.UPLOADS_ROOT, 'data/child-project-media/a.png'),
     filename: 'a.png', originalname: 'a.png', mimetype: 'image/png', size: 10
   }] }, res);
-  expect(query.mock.calls[0][1][7]).toBe('uploads/data/child-project-media/a.png');
+  expect(createMedia).toHaveBeenCalledWith(expect.objectContaining({ storage_path: 'uploads/data/child-project-media/a.png' }), expect.anything());
   expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ data: [expect.objectContaining({
     url: '/uploads/data/child-project-media/a.png', thumbnail: '/uploads/data/child-project-media/a.png'
   })] }));

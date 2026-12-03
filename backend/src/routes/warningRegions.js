@@ -1,5 +1,5 @@
 import express from 'express';
-import multer from 'multer';
+import multer from '../middleware/secureUpload.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { storageConfig, resolveStoragePath } from '../services/storageService.js';
@@ -61,7 +61,8 @@ router.post('/:regionCode/data', authenticate, upsertWarningRegionData);
 const upload = multer({
   storage: multer.diskStorage({
     destination: (_req, _file, cb) => {
-      const dir = path.join(storageConfig.uploadsRoot, 'warning-regions');
+      const dir = resolveStoragePath(path.join(storageConfig.uploadsRoot, 'warning-regions'));
+      if (!dir) return cb(Object.assign(new Error('不允許存取此路徑'), { status: 403 }));
       fs.mkdir(dir, { recursive: true }, error => cb(error, dir));
     }
   }),

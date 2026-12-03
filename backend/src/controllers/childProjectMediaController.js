@@ -6,8 +6,10 @@
 
 import path from 'path';
 import fs from 'fs/promises';
-import multer from 'multer';
-import { pool } from '../config/database.js';
+import multer, { cleanupUploads } from '../middleware/secureUpload.js';
+import { pool, sequelize } from '../config/database.js';
+import { PublicationMedia } from '../models/PublicationRecords.js';
+import { isValidUUID } from '../utils/validators.js';
 import { createMulterFileFilter, createStoredFilename, maxUploadSize } from '../config/uploadPolicy.js';
 import { resolveStoragePath, toStoragePath, storageConfig, storageAdapter } from '../services/storageService.js';
 
@@ -15,7 +17,8 @@ import { resolveStoragePath, toStoragePath, storageConfig, storageAdapter } from
 
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const dir = path.join(storageConfig.uploadsRoot, 'data', 'child-project-media');
+    const dir = resolveStoragePath(path.join(storageConfig.uploadsRoot, 'data', 'child-project-media'));
+    if (!dir) return cb(Object.assign(new Error('不允許存取此路徑'), { status: 403 }));
     fs.mkdir(dir, { recursive: true })
       .then(() => cb(null, dir))
       .catch(cb);
@@ -89,52 +92,38 @@ export const uploadChildProjectMedia = async (req, res) => {
     return res.status(400).json({ success: false, message: '未收到檔案' });
   }
 
+  if (!isValidUUID(projectId)) {
+    await cleanupUploads(req.files);
+    return res.status(400).json({ success: false, message: '無效的專案' });
+  }
+
   try {
     const inserted = [];
 
-    for (const file of req.files) {
-      const ext = path.extname(file.originalname).toLowerCase();
-      const mediaType = file.mimetype.startsWith('video/') ? 'video' : 'image';
-      const storagePath = toStoragePath(file.path);
+    await sequelize.transaction(async transaction => {
+      for (const file of req.files) {
+        const ext = path.extname(file.originalname).toLowerCase();
+        const mediaType = file.mimetype.startsWith('video/') ? 'video' : 'image';
+        const storagePath = toStoragePath(file.path);
 
-      const result = await pool.query(
-        `INSERT INTO image_records (
-           project_id,
-           media_type,
-           file_name,
-           original_name,
-           file_extension,
-           mime_type,
-           file_size,
-           storage_path,
-           metadata
-         ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-         RETURNING media_id, created_at`,
-        [
-          projectId,
-          mediaType,
-          file.filename,
-          file.originalname,
-          ext,
-          file.mimetype,
-          file.size,
-          storagePath,
-          JSON.stringify({ source: 'child_project', uploaded_at: new Date().toISOString() })
-        ]
-      );
-
-      const row = result.rows[0];
-      inserted.push({
-        id: row.media_id,
-        type: mediaType,
-        name: file.originalname,
-        size: file.size,
-        mimeType: file.mimetype,
-        url: storageAdapter.publicUrl(storagePath),
-        thumbnail: mediaType === 'image' ? storageAdapter.publicUrl(storagePath) : null,
-        createdAt: row.created_at
-      });
-    }
+        const row = await PublicationMedia.create({
+          project_id: projectId, media_type: mediaType, file_name: file.filename,
+          original_name: file.originalname, file_extension: ext, mime_type: file.mimetype,
+          file_size: file.size, storage_path: storagePath,
+          metadata: { source: 'child_project', uploaded_at: new Date().toISOString() }
+        }, { transaction });
+        inserted.push({
+          id: row.media_id,
+          type: mediaType,
+          name: file.originalname,
+          size: file.size,
+          mimeType: file.mimetype,
+          url: storageAdapter.publicUrl(storagePath),
+          thumbnail: mediaType === 'image' ? storageAdapter.publicUrl(storagePath) : null,
+          createdAt: row.created_at
+        });
+      }
+    });
 
     res.status(201).json({
       success: true,
@@ -142,6 +131,7 @@ export const uploadChildProjectMedia = async (req, res) => {
       data: inserted
     });
   } catch (error) {
+    await cleanupUploads(req.files);
     console.error('上傳子專案媒體失敗:', error);
     res.status(500).json({ success: false, message: '上傳失敗' });
   }

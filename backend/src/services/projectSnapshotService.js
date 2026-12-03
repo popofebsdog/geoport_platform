@@ -9,6 +9,7 @@ import { resolveStoragePath, storageConfig } from './storageService.js';
 import { fetchRegionMonitoring } from './regionMonitoringService.js';
 import { publicationError, validatePublicationTarget } from './publicationPolicy.js';
 import { buildReportContent } from './projectReportContent.js';
+import { collectScopedGIS, getScopedFeaturePhoto, publicationGISKind } from './scopedGISPublicationService.js';
 
 const LIMIT = 200;
 const monitoringCache = new Map();
@@ -43,17 +44,27 @@ export async function publicationScope(kind, id) {
   return { project: projectDTO(project), children: children.map(projectDTO), ids: [id, ...children.map(child => child.projectId)] };
 }
 
-export function cleanInspection(value, depth = 0) {
+export async function publicationAttachmentScope(kind, id, layerId) {
+  validatePublicationTarget(kind, layerId);
+  if (kind !== 'disaster') throw publicationError(404, '圖層不存在');
+  const scope = await publicationScope(kind, id);
+  const layer = await DataFile.findOne({ where: { fileId: layerId, projectId: { [Op.in]: scope.ids }, deletedAt: null },
+    attributes: ['fileId', 'projectId', 'fileType', 'fileExtension', 'originalName', 'metadata'], raw: true });
+  if (!layer || layer.metadata?.gisAttachment || !publicationGISKind(layer)) throw publicationError(404, '圖層不存在');
+  return { projectId: layer.projectId, layerId: layer.fileId };
+}
+
+export function cleanInspection(value, depth = 0, stringLimit = 2000) {
   if (depth > 4) return '[略]';
   if (value === null || typeof value === 'boolean' || typeof value === 'number') return value;
   if (typeof value === 'string') {
-    if (/^(?:\/?uploads\/|\/?data\/|file:|[A-Za-z]:\\)/i.test(value)) return '[附件]';
-    return text(value, 2000);
+    if (/^(?:\/|uploads\/|data\/|file:|[A-Za-z]:[\\/])/i.test(value) || /[?&](?:assetToken|token|authorization)=/i.test(value)) return '[附件]';
+    return text(value, stringLimit);
   }
-  if (Array.isArray(value)) return value.slice(0, 50).map(item => cleanInspection(item, depth + 1));
+  if (Array.isArray(value)) return value.slice(0, 50).map(item => cleanInspection(item, depth + 1, stringLimit));
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).slice(0, 50)
-    .filter(([key]) => !/password|token|secret|credential|authorization|cookie|api_config|storage_path|uploader|owner_id/i.test(key))
-    .map(([key, child]) => [key, cleanInspection(child, depth + 1)]));
+    .filter(([key]) => !/password|token|secret|credential|authorization|cookie|api_config|api_?key|access_?key|private_?key|path$|uploader|owner_?id|^__proto__$|^constructor$|^prototype$/i.test(key))
+    .map(([key, child]) => [key, cleanInspection(child, depth + 1, stringLimit)]));
   return null;
 }
 
@@ -107,7 +118,7 @@ export async function getProjectSnapshot(kind, id) {
   const scope = await publicationScope(kind, id);
   const warnings = [];
   const result = { kind, project: scope.project, generatedAt: new Date().toISOString(),
-    children: scope.children, points: [], records: [], media: [], files: [], layers: [], charts: null,
+    children: scope.children, points: [], records: [], media: [], files: [], layers: [], gisLayers: [], charts: null,
     counts: {}, warnings, sources: ['GeoPort 專案資料庫'] };
   const collect = (name, collection) => {
     result.counts[name] = collection.count;
@@ -119,8 +130,9 @@ export async function getProjectSnapshot(kind, id) {
     const [points, media, files] = await Promise.all([
       PublicationDisasterPoint.findAndCountAll({ where, order: [['disaster_time', 'DESC']], limit: LIMIT, raw: true }),
       PublicationMedia.findAndCountAll({ where, attributes: { exclude: ['storage_path'] }, order: [['created_at', 'DESC']], limit: LIMIT, raw: true }),
-      DataFile.findAndCountAll({ where: { projectId: { [Op.in]: scope.ids } },
-        attributes: ['fileId', 'projectId', 'originalName', 'fileType', 'mimeType', 'fileSize', 'createdAt'],
+      DataFile.findAndCountAll({ where: { projectId: { [Op.in]: scope.ids },
+        [Op.and]: { 'metadata.gisAttachment': { [Op.is]: null } } },
+        attributes: ['fileId', 'projectId', 'originalName', 'fileType', 'mimeType', 'fileSize', 'createdAt', 'metadata'],
         order: [['createdAt', 'DESC']], limit: LIMIT, raw: true })
     ]);
     result.points = collect('災點', points).map(row => ({ id: row.disaster_point_id, name: text(row.name),
@@ -129,8 +141,14 @@ export async function getProjectSnapshot(kind, id) {
       sourceProjectId: row.project_id,
       mimeType: row.mime_type, size: Number(row.file_size), description: text(row.description),
       takenAt: row.taken_at || null, uploadedAt: row.created_at || null, createdAt: row.created_at }));
-    result.files = collect('檔案', files).map(row => ({ id: row.fileId, collection: 'files', name: text(row.originalName),
+    result.files = collect('檔案', files).filter(row => !row.metadata?.gisAttachment).map(row => ({ id: row.fileId, collection: 'files', name: text(row.originalName),
       type: row.fileType, mimeType: row.mimeType, size: Number(row.fileSize), createdAt: row.createdAt }));
+    if (files.count > 0) {
+      const gis = await collectScopedGIS(kind, scope, cleanInspection);
+      result.gisLayers = gis.layers;
+      result.media.push(...gis.media);
+      warnings.push(...gis.warnings);
+    }
   } else {
     const [records, lights, layers] = await Promise.all([
       PublicationInspection.findAndCountAll({ where: { region_id: id, deleted_at: null }, order: [['created_at', 'DESC']], limit: LIMIT, raw: true }),
@@ -157,15 +175,19 @@ export async function getProjectSnapshot(kind, id) {
   return result;
 }
 
-export async function resolvePublicationAsset(kind, id, collection, assetId) {
+export async function resolvePublicationAsset(kind, id, collection, assetId, { anonymous = false } = {}) {
   validatePublicationTarget(kind, assetId);
   const scope = await publicationScope(kind, id);
   let row;
+  if (kind === 'disaster' && collection === 'featurePhotos') row = await getScopedFeaturePhoto(kind, scope, assetId);
   if (kind === 'disaster' && collection === 'media') row = await PublicationMedia.findOne({
     where: { media_id: assetId, project_id: { [Op.in]: scope.ids }, deleted_at: null }, raw: true });
   if (kind === 'disaster' && collection === 'files') {
-    const file = await DataFile.findOne({ where: { fileId: assetId, projectId: { [Op.in]: scope.ids } },
-      attributes: ['storagePath', 'originalName', 'mimeType', 'fileSize'], raw: true });
+    const file = await DataFile.findOne({ where: { fileId: assetId, projectId: { [Op.in]: scope.ids }, deletedAt: null },
+        attributes: ['storagePath', 'originalName', 'mimeType', 'fileSize', 'fileType', 'fileExtension', 'metadata'], raw: true });
+    // Attachment originals are available only through the layer/feature-scoped API.
+    if (file?.metadata?.gisAttachment) throw publicationError(404, '附件不存在');
+    if (file && anonymous && publicationGISKind(file) === 'raster') throw publicationError(404, '影像請透過範圍限定的地圖磚讀取');
     if (file) row = { storage_path: file.storagePath, original_name: file.originalName, mime_type: file.mimeType, file_size: file.fileSize };
   }
   if (kind === 'warning' && collection === 'layers') {

@@ -13,7 +13,7 @@ test('report content has a versioned six-section contract, including empty secti
   expect(typeof content.buildReportContent).toBe('function');
   const report = build(empty);
   expect(report.specVersion).toBe('1.0');
-  expect(report.title).toBe('災情資料彙整報告');
+  expect(report.title).toBe('事件調查紀錄報告');
   expect(report.sections.map(section => section.id)).toEqual(['basic', 'overview', 'location', 'surveys', 'monitoring', 'limitations']);
   expect(report.sections.every(section => section.title && section.paragraphs.length)).toBe(true);
   expect(report.appendix.title).toContain('紀錄與附件索引');
@@ -121,4 +121,114 @@ test('photos owned by appendix-only investigations never fill unrelated main-bod
   expect(report.photos).toEqual([]);
   expect(report.sections.find(section => section.id === 'surveys').photos).toEqual([]);
   expect(report.appendix.records.find(entry => entry.id === 'c0').photos.map(photo => photo.id)).toEqual(['m0']);
+});
+
+const gisFixture = () => ({ ...empty, gisLayers: [
+  { id: 'file-a', name: '調查範圍', kind: 'vector', color: '#c026d3', featureCount: 2, features: [
+    { type: 'Feature', properties: { ProfileId: '0', __geoport_uid: 'one', __geoport_label: '現場裂縫', 寬度: 0 }, geometry: { type: 'Point', coordinates: [121, 24] } },
+    { type: 'Feature', properties: { ProfileId: '0', __geoport_uid: 'two' }, geometry: null }
+  ] }, { id: 'raster', name: '現場影像', kind: 'raster', featureCount: null }
+], media: [
+  { id: 'same', collection: 'featurePhotos', fileId: 'file-a', featureId: '0', mimeType: 'image/jpeg', name: '證據照', description: '量尺旁裂縫' },
+  { id: 'same', collection: 'media', sourceProjectId: 'other', mimeType: 'image/jpeg', name: '不同集合', description: '不應誤配' },
+  { id: 'wrong', collection: 'featurePhotos', fileId: 'file-b', featureId: '0', mimeType: 'image/jpeg', name: '不同圖層' }
+] });
+
+test('saved GIS entries pair photos only by layer and photo key, preserving shared photo groups and labels', () => {
+  const report = build(gisFixture());
+  const features = report.sections.find(section => section.id === 'surveys').featureEntries;
+  expect(features).toHaveLength(2);
+  expect(features[0].title).toContain('現場裂縫');
+  expect(features[0].id).not.toBe(features[1].id);
+  expect(features[0].fields).toContainEqual({ label: '寬度', value: '0' });
+  expect(features[0].photos.map(photo => [photo.collection, photo.id, photo.description])).toEqual([['featurePhotos', 'same', '量尺旁裂縫']]);
+  expect(features[1].photos.map(photo => photo.id)).toEqual(['same']);
+  expect(report.sections.at(-1).paragraphs.join('')).toContain('共用照片關聯鍵');
+  expect(features[1].missing).toEqual(expect.arrayContaining(['使用者註記未提供', '幾何未提供']));
+});
+
+test('layer inventory and missing-data flags disclose partial GIS evidence without inventing conclusions', () => {
+  const input = gisFixture();
+  input.gisLayers[0].featureCount = 12;
+  const report = build(input);
+  const inventory = report.sections.find(section => section.id === 'location').inventory;
+  expect(inventory.map(layer => layer.title)).toEqual(['調查範圍', '現場影像']);
+  expect(inventory[0].fields).toContainEqual({ label: '已存圖徵數', value: '12' });
+  expect(report.sections.at(-1).paragraphs.join('')).toContain('12 筆');
+  expect(report.sections.at(-1).paragraphs.join('')).toContain('2 筆');
+  expect(report.sections.at(-1).paragraphs.join('')).toContain('GeoTIFF');
+  expect(report.sections.find(section => section.id === 'surveys').featureEntries[0].missing).not.toContain('未附照片');
+  expect(JSON.stringify(report)).not.toMatch(/現場裂縫導致|確認災害原因|目前正常/);
+});
+
+test('bounded GIS records retain omitted counts and do not mutate the source or lose collection identity', () => {
+  const input = gisFixture();
+  input.gisLayers[0].features = { type: 'FeatureCollection', features: Array.from({ length: 80 }, (_, index) => ({
+    type: 'Feature', properties: { ProfileId: String(index), __geoport_label: `註記${index}` }, geometry: null
+  })) };
+  input.gisLayers[0].featureCount = 80;
+  const before = JSON.stringify(input);
+  const report = build(input);
+  const main = report.sections.find(section => section.id === 'surveys').featureEntries;
+  expect(main.length).toBeGreaterThan(0);
+  expect(main.length + report.appendix.featureEntries.length).toBeLessThanOrEqual(60);
+  expect(report.sections.at(-1).paragraphs.join('')).toMatch(/80 筆.*60 筆/);
+  expect(report.embeddedPhotos.filter(photo => photo.id === 'same').map(photo => photo.collection).sort()).toEqual(['featurePhotos', 'media']);
+  expect(JSON.stringify(input)).toBe(before);
+});
+
+test('GIS report prose uses human feature numbers and names without exposing database or photo keys', () => {
+  const input = gisFixture();
+  const uuid = '0cd2af26-c221-4b9d-ba90-1746db8bb50c';
+  input.gisLayers[0].features[0].properties = { ProfileId: uuid, __geoport_uid: uuid, Id: uuid, __geoport_label: '現場裂縫', name: '來源地點' };
+  input.media[0].featureId = uuid;
+  input.media[0].featureLabel = uuid;
+  const report = build(input);
+  const entry = report.sections.find(section => section.id === 'surveys').featureEntries[0];
+  expect(entry.fields.slice(0, 4)).toEqual([
+    { label: '圖徵編號', value: 'G1' }, { label: '所屬圖層', value: '調查範圍' },
+    { label: '幾何類型', value: '點' }, { label: '關聯照片數', value: '1' }
+  ]);
+  expect(JSON.stringify({ title: entry.title, text: entry.text, fields: entry.fields, captions: entry.photos.map(photo => photo.caption) })).not.toContain(uuid);
+  expect(entry.fields.some(item => ['編輯識別', '照片關聯鍵', 'Id', 'name'].includes(item.label))).toBe(false);
+  expect(entry.photos[0].caption).toContain('圖徵標籤：現場裂縫');
+  expect(entry.photos[0].caption).not.toContain('照片關聯鍵');
+  expect(entry.featureId).toBe(uuid);
+  expect(entry.photos[0].featureId).toBe(uuid);
+});
+
+test('source names are usable without being reported as handwritten annotations', () => {
+  for (const source of [{ properties: { name: '測站甲' } }, { properties: { label: '測站甲' } }, { name: '測站甲' }, { label: '測站甲' }]) {
+    const input = gisFixture();
+    input.gisLayers[0].features = [{ type: 'Feature', ...source, properties: { ProfileId: '0', ...source.properties }, geometry: null }];
+    const entry = build(input).sections.find(section => section.id === 'surveys').featureEntries[0];
+    expect(entry.title).toBe('G1 測站甲');
+    expect(entry.text).toBe('來源名稱：測站甲');
+    expect(entry.missing).toContain('使用者註記未提供');
+    expect(entry.text).not.toContain('使用者註記：');
+    expect(entry.photos[0].caption).toContain('來源名稱：測站甲');
+    expect(entry.photos[0].caption).not.toContain('圖徵標籤：測站甲');
+  }
+});
+
+test('source names matching identifiers never become report names or unpaired photo captions', () => {
+  const uuid = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const input = gisFixture();
+  input.gisLayers[0].features = [{ properties: { ProfileId: uuid, name: uuid, label: uuid }, geometry: null }];
+  input.media[0].featureId = uuid;
+  input.media[0].featureLabel = uuid;
+  input.media[2].featureLabel = uuid;
+  const report = build(input);
+  const entry = report.sections.find(section => section.id === 'surveys').featureEntries[0];
+  expect(entry.title).toBe('G1 未命名圖徵');
+  expect(entry.text).toBe('');
+  expect(report.appendix.photos.every(photo => !photo.caption.includes(uuid))).toBe(true);
+});
+
+test('geometry types are described in Chinese without inventing unknown geometry', () => {
+  const types = { Point: '點', MultiPoint: '多點', LineString: '折線', MultiLineString: '多折線', Polygon: '多邊形', MultiPolygon: '多重多邊形', GeometryCollection: '幾何集合', Unknown: '未辨識' };
+  const input = gisFixture();
+  input.gisLayers[0].features = Object.keys(types).map((type, index) => ({ properties: { ProfileId: String(index) }, geometry: { type } }));
+  const entries = build(input).sections.find(section => section.id === 'surveys').featureEntries;
+  expect(entries.map(entry => entry.fields.find(item => item.label === '幾何類型').value)).toEqual(Object.values(types));
 });

@@ -73,6 +73,13 @@ test('dev uses the same PostGIS image as production', () => {
   expect(image('postgres-dev')).toBe(image('postgres'));
 });
 
+test('production raster proxy and TiTiler share the same internal asset origin', () => {
+  const compose = yaml.load(readFileSync(join(root, 'docker-compose.yml'), 'utf8'));
+  const assetOrigin = name => compose.services[name].environment.find(value => value.startsWith('TITILER_ASSET_ORIGIN='));
+  expect(assetOrigin('backend')).toBe('TITILER_ASSET_ORIGIN=${TITILER_ASSET_ORIGIN:-http://backend:3001}');
+  expect(assetOrigin('backend')).toBe(assetOrigin('titiler'));
+});
+
 test('init comments the connected database, not a fixed database name', () => {
   const sql = readFileSync(join(root, 'backend/database/init.sql'), 'utf8');
   expect(sql).not.toMatch(/^COMMENT ON DATABASE geoport_db\b/m);

@@ -4,7 +4,7 @@
  */
 
 import { pool } from '../config/database.js';
-import multer from 'multer';
+import multer from '../middleware/secureUpload.js';
 import path from 'path';
 import fs from 'fs/promises';
 import { createMulterFileFilter, createStoredFilename, maxUploadSize } from '../config/uploadPolicy.js';
@@ -19,7 +19,8 @@ const storage = multer.diskStorage({
     const safeProjectId = (rawProjectId === 'default' || uuidRegex.test(rawProjectId))
       ? rawProjectId
       : 'default';
-    const uploadDir = path.join(storageConfig.uploadsRoot, 'data', 'disaster-points', path.basename(safeProjectId));
+    const uploadDir = resolveStoragePath(path.join(storageConfig.uploadsRoot, 'data', 'disaster-points', path.basename(safeProjectId)));
+    if (!uploadDir) return cb(Object.assign(new Error('不允許存取此路徑'), { status: 403 }));
     try {
       await fs.mkdir(uploadDir, { recursive: true });
       cb(null, uploadDir);

@@ -1,3 +1,4 @@
+import L from 'leaflet'
 import proj4 from 'proj4'
 import { apiUrl, staticUrl, tiTilerAssetUrl, fetchWithAccount as fetch } from '@/utils/urls.js'
 import { logger } from '@/utils/logger.js'

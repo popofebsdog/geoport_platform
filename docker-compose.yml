@@ -63,6 +63,7 @@ services:
       - UPLOADS_PUBLIC_PATH=/uploads
       - DATA_PUBLIC_PATH=/data
       - TITILER_INTERNAL_URL=http://titiler:8000
+      - TITILER_ASSET_ORIGIN=${TITILER_ASSET_ORIGIN:-http://backend:3001}
     volumes:
       - ./backend/uploads:/app/uploads
       - ./data:/app/data
@@ -104,6 +105,10 @@ services:
     logging: *service-logging
     image: ghcr.io/developmentseed/titiler:0.24.2
     platform: linux/amd64
+    working_dir: /opt/geoport
+    command: ["python", "-m", "uvicorn", "titiler_server:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    volumes:
+      - ./backend/titiler_server.py:/opt/geoport/titiler_server.py:ro
     profiles: ["prod"]
     expose:
       - "8000"
@@ -111,6 +116,7 @@ services:
       - PORT=8000
       - HOST=0.0.0.0
       - GUNICORN_CMD_ARGS=--access-logfile /dev/null
+      - TITILER_ASSET_ORIGIN=${TITILER_ASSET_ORIGIN:-http://backend:3001}
     restart: unless-stopped
     networks:
       - geoport-network
@@ -159,6 +165,10 @@ services:
     logging: *service-logging
     image: ghcr.io/developmentseed/titiler:0.24.2
     platform: linux/amd64
+    working_dir: /opt/geoport
+    command: ["python", "-m", "uvicorn", "titiler_server:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+    volumes:
+      - ./backend/titiler_server.py:/opt/geoport/titiler_server.py:ro
     profiles: ["dev"]
     ports:
       - "${TITILER_PORT:-8080}:8000"
@@ -166,6 +176,7 @@ services:
       - PORT=8000
       - HOST=0.0.0.0
       - GUNICORN_CMD_ARGS=--access-logfile /dev/null
+      - TITILER_ASSET_ORIGIN=${TITILER_ASSET_ORIGIN:-http://host.docker.internal:3001}
     restart: unless-stopped
     networks:
       - geoport-network

@@ -1,5 +1,7 @@
 import express from 'express';
 import { authenticate } from '../middleware/auth.js';
+import { requireDataAccount } from '../middleware/privateDataAccess.js';
+import { updateFeatureUploadDescription } from '../controllers/featureUploadController.js';
 import { 
   uploadData, 
   getProjectData, 
@@ -56,6 +58,8 @@ router.post('/feature/upload', authenticate, featureUpload.single('file'), uploa
 // 獲取 feature 的關聯上傳資料
 router.get('/feature/:dataFilesId/:featureId', getFeatureUploads);
 
+router.patch('/feature/:uploadId', requireDataAccount, updateFeatureUploadDescription);
+
 // 刪除關聯上傳資料
 router.delete('/feature/:uploadId', authenticate, deleteFeatureUpload);
 
@@ -78,6 +82,7 @@ router.get('/', (req, res) => {
       'GET /api/data/:id/download - 下載檔案',
       'POST /api/data/feature/upload - 關聯上傳到 GeoJSON feature',
       'GET /api/data/feature/:dataFilesId/:featureId - 獲取 feature 的關聯上傳資料',
+      'PATCH /api/data/feature/:uploadId - 更新照片敘述',
       'DELETE /api/data/feature/:uploadId - 刪除關聯上傳資料'
     ]
   });

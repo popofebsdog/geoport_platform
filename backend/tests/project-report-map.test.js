@@ -69,3 +69,45 @@ test('all owned road layers are considered when the first has no matching featur
   expect(result).not.toBeNull();
   expect(result.buffer.length).toBeGreaterThan(1000);
 });
+
+test('saved GIS geometry supplies map extent without project coordinates and uses its saved color', async () => {
+  const tile = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const result = await maps.renderReportMap({ ...snapshot, project: { name: 'GIS 專案' }, gisLayers: [{
+    id: 'gis', name: '裂縫圖層', kind: 'vector', color: '#ff00ff', featureCount: 1, features: [
+      { type: 'Feature', properties: { ProfileId: 'p', __geoport_label: '註記點' }, geometry: { type: 'Point', coordinates: [121, 24] } }
+    ]
+  }] }, { tileLoader: async () => tile });
+  expect(result).not.toBeNull();
+  expect(result.legend.join('')).toContain('G1');
+  expect(result.legend.join('')).toContain('註記點');
+  const { data, info } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
+  let colored = 0;
+  for (let offset = 0; offset < data.length; offset += info.channels) if (data[offset] > 230 && data[offset + 1] < 30 && data[offset + 2] > 230) colored++;
+  expect(colored).toBeGreaterThan(30);
+});
+
+test('GIS polygon holes remain holes, vector colors are safe, and rasters never trigger asset loading', async () => {
+  const tile = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const result = await maps.renderReportMap({ ...snapshot, project: {}, gisLayers: [
+    { id: 'r', kind: 'raster', storagePath: '/never-read.tif' },
+    { id: 'v', kind: 'vector', name: '範圍', color: '"/><script>bad</script>', features: { type: 'FeatureCollection', features: [
+      { type: 'Feature', properties: {}, geometry: { type: 'Polygon', coordinates: [
+        [[121,24],[121.1,24],[121.1,24.1],[121,24.1],[121,24]],
+        [[121.03,24.03],[121.07,24.03],[121.07,24.07],[121.03,24.07],[121.03,24.03]]
+      ] } }
+    ] } }
+  ] }, { tileLoader: async () => tile });
+  expect(result).not.toBeNull();
+  const { data, info } = await sharp(result.buffer).raw().toBuffer({ resolveWithObject: true });
+  const offset = (250 * info.width + 500) * info.channels;
+  expect([...data.subarray(offset, offset + 3)]).toEqual([255, 255, 255]);
+});
+
+test('GIS map legend uses the same legitimate source-name fallback as report records', async () => {
+  const tile = await sharp({ create: { width: 256, height: 256, channels: 3, background: '#ffffff' } }).png().toBuffer();
+  const result = await maps.renderReportMap({ ...snapshot, gisLayers: [{ kind: 'vector', name: '圖層', features: [
+    { properties: { ProfileId: 'photo-key', label: '來源測站' }, geometry: { type: 'Point', coordinates: [121, 24] } }
+  ] }] }, { tileLoader: async () => tile });
+  expect(result.legend.join('')).toContain('G1 圖層／來源測站');
+  expect(result.legend.join('')).not.toContain('photo-key');
+});

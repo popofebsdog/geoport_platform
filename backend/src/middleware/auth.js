@@ -38,7 +38,9 @@ export async function authenticate(req, res, next) {
     if (!user?.is_active || payload.credentialVersion !== credentialVersion(user.password_hash)) {
       return res.status(401).json({ success: false, message: '帳號已停用或登入憑證已失效，請重新登入' });
     }
-    if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['admin', 'editor'].includes(user.role)) {
+    const measurement = user.role === 'viewer' && req.method === 'POST' &&
+      /^\/api\/gis\/[a-f\d-]{36}\/tools\/measure\/?$/i.test((req.originalUrl || '').split('?')[0]);
+    if (!measurement && !['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !['admin', 'editor'].includes(user.role)) {
       return res.status(403).json({ success: false, message: '瀏覽者僅能檢視資料，無法修改' });
     }
     req.user = { userId: user.user_id, username: user.username, role: user.role };

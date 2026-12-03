@@ -1,4 +1,5 @@
 import path from 'path';
+import { randomUUID } from 'node:crypto';
 
 const MB = 1024 * 1024;
 
@@ -7,6 +8,24 @@ const GENERIC_MIME = new Set([
   'binary/octet-stream',
   ''
 ]);
+
+export const extensionMimes = {
+  '.jpg': ['image/jpeg'], '.jpeg': ['image/jpeg'], '.png': ['image/png'],
+  '.gif': ['image/gif'], '.webp': ['image/webp'], '.bmp': ['image/bmp', 'image/x-ms-bmp'],
+  '.tif': ['image/tiff', 'image/tif'], '.tiff': ['image/tiff', 'image/tif'],
+  '.mp4': ['video/mp4'], '.mov': ['video/quicktime'], '.avi': ['video/x-msvideo'],
+  '.webm': ['video/webm'], '.mpeg': ['video/mpeg'], '.mpg': ['video/mpeg'],
+  '.pdf': ['application/pdf'], '.zip': ['application/zip', 'application/x-zip-compressed'],
+  '.xls': ['application/vnd.ms-excel', 'application/x-cfb'],
+  '.xlsx': ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
+  '.csv': ['text/csv', 'application/csv', 'text/plain', 'application/vnd.ms-excel'],
+  '.json': ['application/json', 'application/geo+json', 'text/plain'],
+  '.geojson': ['application/geo+json', 'application/json', 'text/plain'],
+  '.kml': ['application/vnd.google-earth.kml+xml', 'application/xml', 'text/xml', 'text/plain'],
+  '.txt': ['text/plain'], '.prj': ['text/plain'],
+  '.shp': ['application/x-esri-shape'], '.shx': ['application/x-esri-shape'],
+  '.dbf': ['application/x-dbf', 'application/dbase']
+};
 
 export const uploadPolicies = {
   dataFile: {
@@ -85,8 +104,8 @@ export function sanitizeOriginalName(originalName = 'upload') {
 
 export function createStoredFilename(prefix, originalName) {
   const ext = path.extname(originalName || '').toLowerCase();
-  const unique = `${Date.now()}-${Math.round(Math.random() * 1e9)}`;
-  return `${prefix}-${unique}${ext}`;
+  const safePrefix = String(prefix).replace(/[^a-zA-Z0-9_-]/g, '-').slice(0, 40) || 'upload';
+  return `${safePrefix}-${randomUUID()}${ext}`;
 }
 
 export function validateUploadFile(policyName, file) {
@@ -96,7 +115,7 @@ export function validateUploadFile(policyName, file) {
   const ext = path.extname(file.originalname || '').toLowerCase();
   const mime = (file.mimetype || '').toLowerCase();
   const extensionAllowed = policy.extensions.includes(ext);
-  const mimeAllowed = policy.mimeTypes.includes(mime) || GENERIC_MIME.has(mime);
+  const mimeAllowed = GENERIC_MIME.has(mime) || extensionMimes[ext]?.includes(mime);
 
   if (!extensionAllowed) {
     return {

@@ -1,4 +1,4 @@
-import multer from 'multer';
+import multer, { cleanupUploads } from '../middleware/secureUpload.js';
 import path from 'path';
 import fs from 'fs';
 import crypto from 'crypto';
@@ -601,6 +601,11 @@ export const uploadToFeature = async (req, res) => {
         success: false,
         message: '沒有選擇檔案'
       });
+    }
+
+    if (upload_description !== undefined && (typeof upload_description !== 'string' || upload_description.length > 4000)) {
+      await cleanupUploads([file]);
+      return res.status(400).json({ success: false, message: '照片敘述必須為文字，且不得超過 4000 字' });
     }
 
     // 驗證必要參數

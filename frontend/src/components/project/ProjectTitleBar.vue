@@ -14,6 +14,8 @@
     
     <!-- 右側按鈕組 -->
     <div class="flex items-center space-x-2">
+      <button v-if="rustgisEnabled && project?.is_parent !== true" class="icon-button" :class="isDarkMode ? 'icon-button-dark' : 'icon-button-light'"
+        title="精簡 WebGIS" aria-label="開啟精簡 WebGIS" @click="$emit('open-rustgis')"><PanelsTopLeft :size="20" /></button>
       <ProjectPublicationActions :key="project?.project_id || project?.projectId" kind="disaster" :project-id="project?.project_id || project?.projectId" :project-name="project?.name" :allow-share="canEdit" :is-dark-mode="isDarkMode" />
       <!-- 母專案專用按鈕 -->
       <template v-if="!showBackToParent">
@@ -83,9 +85,11 @@
 
 <script>
 import ProjectPublicationActions from './ProjectPublicationActions.vue'
+import { PanelsTopLeft } from '@lucide/vue'
 export default {
   name: 'ProjectTitleBar',
-  components: { ProjectPublicationActions },
+  components: { ProjectPublicationActions, PanelsTopLeft },
+  computed: { rustgisEnabled() { return import.meta.env.VITE_RUSTGIS_ENABLED !== 'false' } },
   inject: { canEdit: { default: true } },
   props: {
     project: {
@@ -101,7 +105,7 @@ export default {
       default: false
     }
   },
-  emits: ['close', 'locate-project', 'edit-project', 'show-project-info', 'back-to-parent', 'view-photos']
+  emits: ['close', 'locate-project', 'edit-project', 'show-project-info', 'back-to-parent', 'view-photos', 'open-rustgis']
 }
 </script>
 

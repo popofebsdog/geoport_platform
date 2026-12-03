@@ -24,6 +24,7 @@ import childProjectRoutes from './routes/childProjects.js';
 import warningRegionsRoutes from './routes/warningRegions.js';
 import spatialLayersRoutes from './routes/spatialLayers.js';
 import adminRoutes from './routes/admin.js';
+import gisRoutes from './routes/gis.js';
 
 // 導入中間件
 import { errorHandler } from './middleware/errorHandler.js';
@@ -91,6 +92,7 @@ app.use(cors({
   },
   credentials: true
 }));
+app.use('/api/gis', gisRoutes);
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 
@@ -101,9 +103,9 @@ app.use(storageConfig.uploadsPublicPath, requireStoredAsset, (req, res, next) =>
     res.header('Content-Type', 'image/tiff');
   }
   next();
-}, express.static(storageConfig.uploadsRoot));
+}, express.static(storageConfig.uploadsRoot, { index: false, redirect: false }));
 
-app.use(storageConfig.dataPublicPath, requireStoredAsset, express.static(storageConfig.dataRoot));
+app.use(storageConfig.dataPublicPath, requireStoredAsset, express.static(storageConfig.dataRoot, { index: false, redirect: false }));
 
 app.use('/api/shared-project', sharedProject);
 app.use([

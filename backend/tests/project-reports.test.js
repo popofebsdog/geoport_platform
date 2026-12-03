@@ -79,3 +79,42 @@ test('Word interleaves each investigation with its owned figure before the next 
   expect(main.findIndex(text => text.includes('圖 1 第一筆照片'))).toBeLessThan(main.indexOf('第二筆調查'));
   expect(main.findIndex(text => text.includes('第一筆原文'))).toBeLessThan(main.findIndex(text => text.includes('圖 1 第一筆照片')));
 });
+
+test('Word renders saved GIS records paired with their figure, missing flags and layer inventory', async () => {
+  const zip = await JSZip.loadAsync(await render({ ...snapshot, gisLayers: [{ id: 'gis', name: '調查範圍', kind: 'vector', featureCount: 1, features: [
+    { type: 'Feature', properties: { ProfileId: '0', __geoport_uid: 'uid-one', __geoport_label: '現場裂縫' }, geometry: null }
+  ] }], media: [{ id: 'm-gis', collection: 'featurePhotos', fileId: 'gis', featureId: '0', mimeType: 'image/jpeg', name: '裂縫照片', description: '現場記錄的照片敘述' }] }, 'docx'));
+  const xml = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'application/xml');
+  const text = xml.documentElement.textContent;
+  expect(text).toContain('已儲存 GIS 圖徵');
+  expect(text).toContain('圖層清單');
+  expect(text).toContain('現場裂縫');
+  expect(text).toContain('幾何未提供');
+  const pair = [...xml.getElementsByTagName('w:tbl')].find(table => table.textContent.includes('現場裂縫'));
+  expect(pair).toBeDefined();
+  const cells = [...pair.getElementsByTagName('w:tc')];
+  expect(cells[0].textContent).toContain('現場裂縫');
+  expect(cells[1].textContent).toContain('現場記錄的照片敘述');
+  expect(pair.getElementsByTagName('w:cantSplit').length).toBe(1);
+});
+
+test('Word preserves line breaks in registered photo descriptions', async () => {
+  const zip = await JSZip.loadAsync(await render({ ...snapshot, media: [{ id: 'lines', collection: 'media', mimeType: 'image/jpeg', name: '多行照片', description: '第一行現場敘述\n第二行現場敘述' }] }, 'docx'));
+  const xml = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'application/xml');
+  const paragraph = [...xml.getElementsByTagName('w:p')].find(node => node.textContent.includes('第一行現場敘述'));
+  expect(paragraph.getElementsByTagName('w:br').length).toBe(1);
+});
+
+test('Word GIS main text and photo captions do not render internal feature identifiers', async () => {
+  const uuid = '0cd2af26-c221-4b9d-ba90-1746db8bb50c';
+  const zip = await JSZip.loadAsync(await render({ ...snapshot, gisLayers: [{ id: 'layer', name: '調查圖層', kind: 'vector', features: [
+    { properties: { ProfileId: uuid, __geoport_uid: uuid, Id: uuid, label: '來源測站' }, geometry: { type: 'Point', coordinates: [121, 24] } }
+  ] }], media: [{ id: 'photo', collection: 'featurePhotos', fileId: 'layer', featureId: uuid, featureLabel: uuid, name: '現場照片', mimeType: 'image/jpeg' }] }, 'docx'));
+  const xml = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'application/xml');
+  const text = xml.documentElement.textContent;
+  expect(text).toContain('圖徵編號：G1');
+  expect(text).toContain('幾何類型：點');
+  expect(text).toContain('來源名稱：來源測站');
+  expect(text).not.toContain(uuid);
+  expect(text).not.toMatch(/編輯識別：|照片關聯鍵：|幾何類型：Point/);
+});

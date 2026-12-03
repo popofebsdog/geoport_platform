@@ -3,6 +3,9 @@
   "version": "1.0.0",
   "description": "GeoPort 災情資料搜集系統 - 前後端整合專案",
   "scripts": {
+    "gis:setup": "node scripts/install-rustgis-cli.mjs",
+    "gis:setup-cli": "node scripts/install-rustgis-cli.mjs",
+    "gis:test": "node scripts/test-rustgis-lite-server.mjs --self-test",
     "dev": "concurrently \"npm run dev:backend\" \"npm run dev:frontend\" \"npm run dev:titiler\"",
     "dev:backend": "cd backend && npm run dev",
     "dev:frontend": "cd frontend && npm run dev",

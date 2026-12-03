@@ -3,6 +3,8 @@ import { authenticate } from './auth.js';
 import { User } from '../models/User.js';
 import { credentialVersion } from '../services/authTokenService.js';
 import { readAssetGrant } from '../services/publicationPolicy.js';
+import { resolveStoragePath } from '../services/storageService.js';
+import fs from 'node:fs/promises';
 
 export const ASSET_COOKIE = 'geoport_asset_session';
 export const assetCookieOptions = () => ({ httpOnly: true, secure: process.env.NODE_ENV === 'production', sameSite: 'lax', path: '/' });
@@ -24,9 +26,13 @@ export function requireDataAccount(req, res, next) {
 export async function requireStoredAsset(req, res, next) {
   res.setHeader('Cache-Control', 'private, no-store');
   try {
+    const requested = decodeURIComponent((req.originalUrl || req.url).split('?')[0]).replace(/^\/+/, '');
+    const resolved = resolveStoragePath(requested);
+    if (!resolved || (await fs.stat(resolved).catch(() => null))?.isDirectory()) {
+      return res.status(403).json({ success: false, message: '不允許存取此路徑' });
+    }
     if (req.query.assetToken) {
       const grant = readAssetGrant(req.query.assetToken, process.env.JWT_SECRET);
-      const requested = decodeURIComponent((req.originalUrl || req.url).split('?')[0]).replace(/^\/+/, '');
       if (grant.path !== requested) return res.status(403).json({ success: false, message: '附件授權範圍不符' });
       const user = await User.findByPk(grant.userId);
       if (!user?.is_active || credentialVersion(user.password_hash) !== grant.credentialVersion) return res.sendStatus(401);

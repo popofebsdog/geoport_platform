@@ -6,16 +6,20 @@
       :project="project"
       :is-dark-mode="isDarkMode"
       :show-back-to-parent="!isParentProject && project?.parent_project_id"
-      @close="$emit('close')"
+      @close="closeProject"
       @locate-project="locateProject"
       @edit-project="editProject"
       @show-project-info="showProjectInfo"
       @back-to-parent="handleBackToParent"
       @view-photos="handleViewPhotos"
+      @open-rustgis="showRustGIS = true"
     />
+
+    <RustGISLite v-if="rustgisEnabled && !isParentProject && showRustGIS" ref="gisLite"
+      :key="project?.projectId || project?.project_id" :project="project" :is-dark-mode="isDarkMode" @close="returnToLeaflet" />
     
     <!-- 主要內容區域 -->
-    <div class="flex-1 flex flex-col overflow-hidden">
+    <div v-show="!showRustGIS || isParentProject || !rustgisEnabled" class="flex-1 flex flex-col overflow-hidden">
       <!-- 上方內容區域 -->
       <div class="flex-1 flex overflow-hidden">
         <!-- 側邊欄或時間軸 -->
@@ -1126,12 +1130,14 @@ import { useAlert } from '@/composables/useAlert'
 import { disasterPointAPI } from '@/services/api'
 import { confirm as showConfirm } from '@/utils/simpleAlertService'
 import { logger } from '@/utils/logger.js'
+import RustGISLite from '@/components/project/RustGISLite.vue'
 
 const log = logger.scoped('ProjectDetail')
 
 export default {
   name: 'ProjectDetail',
   components: {
+    RustGISLite,
     ProjectTitleBar,
     ProjectMap,
     ProjectSidebar,
@@ -1183,6 +1189,7 @@ export default {
     return { showAlert }
   },
   computed: {
+    rustgisEnabled() { return import.meta.env.VITE_RUSTGIS_ENABLED !== 'false' },
     // 當前動畫瀏覽的子專案
     currentAnimationChild() {
       if (!this.childProjects || this.childProjects.length === 0) {
@@ -1356,6 +1363,7 @@ export default {
   },
   data() {
     return {
+      showRustGIS: import.meta.env.VITE_RUSTGIS_ENABLED !== 'false',
       // 地圖相關
       map: null,
       temporalLocationMarker: null, // 時序資料定位標記
@@ -1651,6 +1659,25 @@ export default {
   },
   
   methods: {
+    closeProject() {
+      if (this.$refs.gisLite && !this.$refs.gisLite.confirmDiscard()) return
+      this.$emit('close')
+    },
+    async returnToLeaflet() {
+      const projectId = this.project?.projectId
+      this.showRustGIS = false
+      this.geojsonRequests?.forEach(request => request.controller.abort())
+      this.geojsonRequests?.clear()
+      this.loadedGeojsonLayers = {}
+      this.geojsonData = null
+      this.featureUploads = {}
+      await Promise.all([this.loadGeoJSONLayers(), this.loadUploadedData()])
+      if (this.isClosing || this.project?.projectId !== projectId) return
+      await this.$nextTick()
+      this.$refs.projectMap?.renderAllGeojsonLayers()
+      this.$refs.projectSidebar?.refreshBaseMaps?.()
+      this.map?.invalidateSize()
+    },
     // 從 API 載入完整的專案信息
     async loadFullProjectInfo() {
       try {
@@ -1888,6 +1915,7 @@ export default {
 
     // 處理返回母專案
     async handleBackToParent() {
+      if (this.$refs.gisLite && !this.$refs.gisLite.confirmDiscard()) return
       const parentProjectId = this.project?.parent_project_id
       if (!parentProjectId) {
         log.warn('無法返回母專案：缺少 parent_project_id')

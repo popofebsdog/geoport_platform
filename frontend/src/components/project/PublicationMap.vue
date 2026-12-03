@@ -12,6 +12,8 @@ import 'leaflet/dist/leaflet.css'
 import proj4 from 'proj4'
 import { markRaw } from 'vue'
 import { convertGeoJsonFromTWD97, extractAllCoordinates } from '@/utils/mapGeoUtils.js'
+import { publicationGISLayer, publicationGISTile } from '@/services/publicationService.js'
+import { createPublicationRasterLayer } from '@/services/publicationRasterLayer.js'
 
 proj4.defs('EPSG:3826', '+proj=tmerc +lat_0=0 +lon_0=121 +k=0.9999 +x_0=250000 +y_0=0 +ellps=GRS80 +units=m +no_defs')
 export default {
@@ -19,7 +21,7 @@ export default {
   props: { snapshot: { type: Object, required: true }, assetLoader: { type: Function, required: true } },
   data: () => ({ map: null, layers: {}, pending: {}, error: '', controller: null }),
   computed: {
-    assets() { return [...this.snapshot.layers, ...this.snapshot.files.filter(file => ['vector', 'raster', 'potential_analysis', 'profile_observation'].includes(file.type))].slice(0, 20) }
+    assets() { const gis = this.snapshot.gisLayers || []; const gisIds = new Set(gis.map(layer => layer.id)); return [...gis.filter(layer => layer.kind === 'raster'), ...this.snapshot.layers, ...this.snapshot.files.filter(file => !gisIds.has(file.id) && ['vector', 'raster', 'potential_analysis', 'profile_observation'].includes(file.type))].slice(0, 20) }
   },
   mounted() {
     this.controller = new AbortController()
@@ -40,6 +42,22 @@ export default {
     this.resizeObserver.observe(this.$refs.map)
     const road = this.assets.find(asset => asset.type === 'road')
     if (road) this.toggle(road, true)
+    const gisBounds = L.latLngBounds([])
+    for (const asset of this.snapshot.gisLayers || []) {
+      const features = Array.isArray(asset.features) ? asset.features : asset.features?.features
+      if (asset.kind !== 'vector' || !features?.length) continue
+      const color = /^#[\da-f]{6}$/i.test(asset.color || '') ? asset.color : '#0d9488'
+      const layer = L.geoJSON({ type: 'FeatureCollection', features }, {
+        style: { color, weight: 3, fillOpacity: .18 },
+        pointToLayer: (_feature, latlng) => L.circleMarker(latlng, { radius: 5, color: '#fff', weight: 2, fillColor: color, fillOpacity: 1 }),
+        onEachFeature: (feature, display) => {
+          const label = feature.properties?.__geoport_label
+          if (label) { const text = document.createElement('span'); text.textContent = label; display.bindTooltip(text) }
+        }
+      }).addTo(this.map)
+      if (layer.getBounds().isValid()) gisBounds.extend(layer.getBounds())
+    }
+    if (gisBounds.isValid()) { points.forEach(point => gisBounds.extend([point.latitude, point.longitude])); this.map.fitBounds(gisBounds, { padding: [30, 30], maxZoom: 16 }) }
   },
   methods: {
     scopedRoad(data) {
@@ -59,6 +77,17 @@ export default {
       if (!enabled) { if (this.layers[asset.id]) this.map.removeLayer(this.layers[asset.id]); delete this.layers[asset.id]; return }
       this.pending[asset.id] = true
       try {
+        if (asset.kind === 'raster') {
+          const { kind, project } = this.snapshot
+          const data = await publicationGISLayer(kind, project.id, asset.id, null, this.controller.signal)
+          if (this.controller.signal.aborted) return
+          const layer = createPublicationRasterLayer(data.bounds, (coords, signal) => publicationGISTile(kind, project.id, asset.id, coords, null, signal), this.controller.signal,
+            () => { this.error = '正射影像圖磚讀取失敗，請重新開啟圖層' })
+          this.layers[asset.id] = markRaw(layer)
+          layer.addTo(this.map)
+          this.map.fitBounds(layer.getBounds(), { padding: [30, 30], maxZoom: 16 })
+          return
+        }
         const blob = await this.assetLoader(asset, this.controller.signal)
         if (this.controller.signal.aborted) return
         if (blob.size > 30 * 1024 * 1024) throw new Error('圖層較大，目前僅提供附件下載')

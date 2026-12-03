@@ -7,13 +7,22 @@
       <dl v-if="section.fields" class="publication-metadata"><div v-for="field in section.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl>
       <template v-if="section.description"><h3 class="publication-subheading">原始專案說明（登錄內容）</h3><p class="publication-prose">{{ section.description }}</p></template>
       <PublicationMap v-if="section.id === 'location'" :key="snapshot.project.id" :snapshot="snapshot" :asset-loader="assetLoader" />
-      <ol v-if="section.entries?.length" class="publication-records">
-        <li v-for="entry in section.entries" :key="entry.id" :class="{ 'publication-record-pair': entry.photos?.length }">
-          <div><header><strong>{{ entry.title }}</strong></header><dl class="publication-entry-fields"><div v-for="field in entry.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl><p>原始登錄文字：{{ entry.text }}</p></div>
-          <div v-if="entry.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in entry.photos" :key="photo.id" :photo="photo" :url="photoUrls[photo.id]" :failed="photoErrors[photo.id]" /></div>
-        </li>
-      </ol>
-      <div v-if="section.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in section.photos" :key="photo.id" :photo="photo" :url="photoUrls[photo.id]" :failed="photoErrors[photo.id]" /></div>
+      <template v-if="section.inventory?.length">
+        <h3 class="publication-subheading">圖層清單</h3>
+        <ul class="publication-records"><li v-for="layer in section.inventory" :key="layer.id"><strong>{{ layer.title }}</strong><dl class="publication-entry-fields"><div v-for="field in layer.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl></li></ul>
+      </template>
+      <template v-for="group in [{ id: 'features', title: '已儲存 GIS 圖徵', entries: section.featureEntries }, { id: 'records', title: '調查與巡查紀錄', entries: section.entries }]" :key="group.id">
+        <template v-if="group.entries?.length">
+          <h3 class="publication-subheading">{{ group.title }}</h3>
+          <ol class="publication-records">
+            <li v-for="entry in group.entries" :key="entry.id" :class="{ 'publication-record-pair': entry.photos?.length }">
+              <div><header><strong>{{ entry.title }}</strong></header><dl class="publication-entry-fields"><div v-for="field in entry.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl><p v-if="entry.text">原始登錄文字：{{ entry.text }}</p><p v-if="entry.missing?.length" class="publication-missing">資料缺漏：{{ entry.missing.join('；') }}</p></div>
+              <div v-if="entry.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in entry.photos" :key="photoKey(photo)" :photo="photo" :url="photoUrls[photoKey(photo)]" :failed="photoErrors[photoKey(photo)]" /></div>
+            </li>
+          </ol>
+        </template>
+      </template>
+      <div v-if="section.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in section.photos" :key="photoKey(photo)" :photo="photo" :url="photoUrls[photoKey(photo)]" :failed="photoErrors[photoKey(photo)]" /></div>
       <div v-for="chart in section.charts || []" :key="chart.key" class="publication-chart">
         <header><h3>{{ chart.title }}</h3><span>{{ chart.status }}</span></header>
         <dl class="publication-entry-fields"><div v-for="field in chart.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl>
@@ -26,20 +35,24 @@
       <summary>{{ report.appendix.title }}</summary>
       <p class="publication-prose">{{ report.appendix.note }}</p>
       <template v-if="report.appendix.description"><h3 class="publication-subheading">專案登錄說明（本次擷取）</h3><p class="publication-prose">{{ report.appendix.description }}</p></template>
-      <h3 class="publication-subheading">調查與巡查紀錄</h3>
-      <ol v-if="report.appendix.records.length" class="publication-records">
-        <li v-for="entry in report.appendix.records" :key="entry.id" :class="{ 'publication-record-pair': entry.photos?.length }">
-          <div><header><strong>{{ entry.title }}</strong></header><dl class="publication-entry-fields"><div v-for="field in entry.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl><p>原始登錄文字：{{ entry.text }}</p></div>
-          <div v-if="entry.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in entry.photos" :key="photo.id" :photo="photo" :url="photoUrls[photo.id]" :failed="photoErrors[photo.id]" /></div>
-        </li>
-      </ol>
-      <p v-else class="publication-prose">本次無調查或巡查紀錄。</p>
+      <template v-for="group in [{ id: 'features', title: '已儲存 GIS 圖徵（續）', entries: report.appendix.featureEntries }, { id: 'records', title: '調查與巡查紀錄', entries: report.appendix.records }]" :key="group.id">
+        <template v-if="group.entries?.length">
+          <h3 class="publication-subheading">{{ group.title }}</h3>
+          <ol class="publication-records">
+            <li v-for="entry in group.entries" :key="entry.id" :class="{ 'publication-record-pair': entry.photos?.length }">
+              <div><header><strong>{{ entry.title }}</strong></header><dl class="publication-entry-fields"><div v-for="field in entry.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl><p v-if="entry.text">原始登錄文字：{{ entry.text }}</p><p v-if="entry.missing?.length" class="publication-missing">資料缺漏：{{ entry.missing.join('；') }}</p></div>
+              <div v-if="entry.photos?.length" class="publication-photos"><PublicationPhoto v-for="photo in entry.photos" :key="photoKey(photo)" :photo="photo" :url="photoUrls[photoKey(photo)]" :failed="photoErrors[photoKey(photo)]" /></div>
+            </li>
+          </ol>
+        </template>
+      </template>
+      <p v-if="!report.appendix.records.length" class="publication-prose">本次無調查或巡查紀錄。</p>
       <h3 class="publication-subheading">{{ snapshot.kind === 'warning' ? '燈號登錄紀錄' : '災點登錄紀錄' }}</h3>
       <ol v-if="report.appendix.points.length" class="publication-records"><li v-for="entry in report.appendix.points" :key="entry.id"><header><strong>{{ entry.title }}</strong></header><dl class="publication-entry-fields"><div v-for="field in entry.fields" :key="field.label"><dt>{{ field.label }}</dt><dd>{{ field.value }}</dd></div></dl><p v-if="entry.text">原始登錄文字：{{ entry.text }}</p></li></ol>
       <p v-else class="publication-prose">本次無點位紀錄。</p>
-      <div v-if="report.appendix.unassignedPhotos?.length" class="publication-photos"><PublicationPhoto v-for="photo in report.appendix.unassignedPhotos" :key="photo.id" :photo="photo" :url="photoUrls[photo.id]" :failed="photoErrors[photo.id]" /></div>
+      <div v-if="report.appendix.unassignedPhotos?.length" class="publication-photos"><PublicationPhoto v-for="photo in report.appendix.unassignedPhotos" :key="photoKey(photo)" :photo="photo" :url="photoUrls[photoKey(photo)]" :failed="photoErrors[photoKey(photo)]" /></div>
       <h3 class="publication-subheading">影像與附件索引</h3>
-      <ul v-if="attachments.length" class="publication-files"><li v-for="asset in attachments" :key="`${asset.collection}:${asset.id}`"><span>{{ asset.name }}<small v-if="asset.collection === 'media'" class="publication-media-times"><template v-if="asset.caption">{{ asset.caption }}</template><template v-else>拍攝時間：{{ asset.captureLabel }}；上傳時間：{{ asset.uploadLabel }}</template>；資料依據：影像紀錄 {{ asset.id }}</small><small v-if="asset.description" class="publication-media-times">原始登錄說明：{{ asset.description }}</small></span><button type="button" class="publication-icon" :disabled="downloading === asset.id" :title="downloading === asset.id ? '下載中' : '下載附件'" aria-label="下載附件" @click="download(asset)"><Download :size="16" /></button></li></ul>
+      <ul v-if="attachments.length" class="publication-files"><li v-for="asset in attachments" :key="photoKey(asset)"><span>{{ asset.name }}<small v-if="['media', 'featurePhotos'].includes(asset.collection)" class="publication-media-times"><template v-if="asset.caption">{{ asset.caption }}</template><template v-else>拍攝時間：{{ asset.captureLabel }}；上傳時間：{{ asset.uploadLabel }}</template>；資料依據：影像紀錄 {{ asset.id }}</small><small v-if="asset.description" class="publication-media-times">原始登錄說明：{{ asset.description }}</small></span><button type="button" class="publication-icon" :disabled="downloading === photoKey(asset)" :title="downloading === photoKey(asset) ? '下載中' : '下載附件'" aria-label="下載附件" @click="download(asset)"><Download :size="16" /></button></li></ul>
       <p v-else class="publication-prose">本次無影像或附件紀錄。</p>
       <p v-if="assetError" class="publication-file-error" role="alert">{{ assetError }}</p>
     </details>
@@ -57,6 +70,11 @@ import RainfallChart from '@/components/warning/charts/RainfallChart.vue'
 import StrongMotionChart from '@/components/warning/charts/StrongMotionChart.vue'
 import { saveBlob } from '@/services/publicationService.js'
 
+const photoKey = photo => `${photo.collection || 'media'}:${photo.id}`
+const evidence = (snapshot, values) => (values || []).map(photo => ({
+  ...(snapshot.media || []).find(media => photoKey(media) === photoKey(photo)), ...photo
+}))
+
 export default {
   name: 'ProjectPublicationSnapshot',
   components: { Download, PublicationMap, PublicationPhoto, MicroseismicChart, RainfallChart, StrongMotionChart },
@@ -64,8 +82,8 @@ export default {
   data: () => ({ photoUrls: {}, photoErrors: {}, controller: null, downloading: '', assetError: '' }),
   computed: {
     report() { return this.snapshot.report || null },
-    photos() { return (this.snapshot.report?.photos || []).map(photo => ({ ...this.snapshot.media.find(media => media.id === photo.id), ...photo })) },
-    embeddedPhotos() { return (this.snapshot.report?.embeddedPhotos || []).map(photo => ({ ...this.snapshot.media.find(media => media.id === photo.id), ...photo })) },
+    photos() { return evidence(this.snapshot, this.snapshot.report?.photos) },
+    embeddedPhotos() { return evidence(this.snapshot, this.snapshot.report?.embeddedPhotos) },
     attachments() { const appendix = this.snapshot.report?.appendix; return appendix ? [...appendix.files, ...appendix.media] : [] },
     charts() { return [['chart1', '微地動', 'MicroseismicChart'], ['chart2', '雨量', 'RainfallChart'], ['chart3', '強地動', 'StrongMotionChart']].filter(([key]) => this.snapshot.charts?.[key]).map(([key, label, component]) => {
       const data = this.snapshot.charts[key]
@@ -74,14 +92,28 @@ export default {
       return { key, label, component, data, date }
     }) }
   },
-  mounted() {
-    this.controller = new AbortController()
-    this.embeddedPhotos.forEach(async media => { try { const blob = await this.assetLoader(media, this.controller.signal); if (!this.controller.signal.aborted) this.photoUrls[media.id] = URL.createObjectURL(blob) } catch { if (!this.controller.signal.aborted) this.photoErrors[media.id] = true } })
-  },
+  watch: { snapshot() { this.loadPhotos() } },
+  mounted() { this.loadPhotos() },
   methods: {
+    photoKey,
+    async loadPhotos() {
+      this.controller?.abort()
+      Object.values(this.photoUrls).forEach(url => URL.revokeObjectURL(url))
+      this.photoUrls = {}; this.photoErrors = {}
+      this.downloading = ''; this.assetError = ''
+      const controller = new AbortController()
+      this.controller = controller
+      await Promise.all(this.embeddedPhotos.map(async media => {
+        const key = photoKey(media)
+        try {
+          const blob = await this.assetLoader(media, controller.signal)
+          if (!controller.signal.aborted) this.photoUrls[key] = URL.createObjectURL(blob)
+        } catch { if (!controller.signal.aborted) this.photoErrors[key] = true }
+      }))
+    },
     chartInfo(key) { return this.charts.find(chart => chart.key === key) || {} },
     hasChart(key) { const data = this.snapshot.charts?.[key]; return ['ok', 'historical'].includes(data?.dataStatus) && Boolean(data.time_series?.length) },
-    async download(asset) { this.downloading = asset.id; this.assetError = ''; try { saveBlob(await this.assetLoader(asset, this.controller.signal), asset.name || '附件') } catch (error) { if (!this.controller.signal.aborted) this.assetError = error.message } finally { this.downloading = '' } }
+    async download(asset) { const controller = this.controller; this.downloading = photoKey(asset); this.assetError = ''; try { const blob = await this.assetLoader(asset, controller.signal); if (!controller.signal.aborted) saveBlob(blob, asset.name || '附件') } catch (error) { if (!controller.signal.aborted) this.assetError = error.message } finally { if (this.controller === controller) this.downloading = '' } }
   },
   beforeUnmount() { this.controller?.abort(); Object.values(this.photoUrls).forEach(url => URL.revokeObjectURL(url)) }
 }
@@ -94,6 +126,8 @@ export default {
 .publication-records li.publication-record-pair{display:grid;grid-template-columns:minmax(0,0.9fr) minmax(0,1.1fr);gap:24px;align-items:start;padding:24px 0}
 .publication-record-pair>div{min-width:0}
 .publication-record-pair .publication-photos{grid-template-columns:minmax(0,1fr);margin-top:0}
+.publication-missing{color:#92400e;background:#fffbeb;border-left:3px solid #b45309;padding:8px 10px}
+.publication-photo-description{white-space:pre-wrap;overflow-wrap:anywhere;margin:8px 0 0;color:#374151}
 .publication-document{font-family:'GeoPort Report Kai',serif;font-size:12pt;line-height:1.7}
 .publication-document :is(h1,h2,h3,p,dt,dd,strong,small,span,figcaption,time,summary,td,th){font-size:12pt!important;line-height:1.7}
 .publication-document .publication-metadata>div,.publication-document .publication-entry-fields>div{grid-template-columns:110px minmax(0,1fr)}

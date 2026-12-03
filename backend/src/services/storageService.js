@@ -1,4 +1,5 @@
 import fs from 'fs/promises';
+import { realpathSync, lstatSync } from 'node:fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -139,7 +140,24 @@ export function isLocalStorage() {
 
 export function isAllowedLocalPath(candidate) {
   return typeof candidate === 'string' && path.isAbsolute(candidate) &&
-    [storageConfig.uploadsRoot, storageConfig.dataRoot].some(root => isWithinRoot(root, candidate));
+    [storageConfig.uploadsRoot, storageConfig.dataRoot].some(root => {
+      if (!isWithinRoot(root, candidate)) return false;
+      try { return isWithinRoot(physicalPath(root), physicalPath(candidate)); } catch { return false; }
+    });
+}
+
+// Resolve existing ancestors too: upload destinations need not exist yet.
+function physicalPath(value) {
+  const target = path.resolve(value);
+  try { return realpathSync(target); } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    try {
+      if (lstatSync(target).isSymbolicLink()) throw new Error('Dangling storage link');
+    } catch (statError) { if (statError.code !== 'ENOENT') throw statError; }
+    const parent = path.dirname(target);
+    if (parent === target) throw error;
+    return path.join(physicalPath(parent), path.basename(target));
+  }
 }
 
 function isWithinRoot(root, candidate) {
@@ -159,7 +177,10 @@ export function resolveStoragePath(storagePath) {
   ];
   if (path.isAbsolute(normalized)) {
     for (const [legacyRoot, root] of roots) {
-      if (isWithinRoot(legacyRoot, normalized)) return path.join(root, path.relative(legacyRoot, normalized));
+      if (isWithinRoot(legacyRoot, normalized)) {
+        const resolved = path.join(root, path.relative(legacyRoot, normalized));
+        return isAllowedLocalPath(resolved) ? resolved : null;
+      }
     }
   }
 
@@ -177,7 +198,7 @@ export function resolveStoragePath(storagePath) {
     const relative = value.slice(prefix.length).replace(/^\//, '');
     if (relative.split('/').includes('..')) return null;
     const resolved = path.resolve(root, relative);
-    return isWithinRoot(root, resolved) ? resolved : null;
+    return isWithinRoot(root, resolved) && isAllowedLocalPath(resolved) ? resolved : null;
   }
   return null;
 }

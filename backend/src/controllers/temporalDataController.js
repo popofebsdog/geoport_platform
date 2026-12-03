@@ -1,7 +1,7 @@
 import { pool } from '../config/database.js';
 import path from 'path';
 import fs, { promises as fsPromises } from 'fs';
-import multer from 'multer';
+import multer from '../middleware/secureUpload.js';
 import csv from 'csv-parser';
 import { v4 as uuidv4 } from 'uuid';
 import { createMulterFileFilter, createStoredFilename, maxUploadSize } from '../config/uploadPolicy.js';
@@ -10,7 +10,8 @@ import { resolveStoragePath, toStoragePath, storageConfig } from '../services/st
 // 配置 multer 用於檔案上傳
 const storage = multer.diskStorage({
   destination: (req, file, cb) => {
-    const uploadPath = path.join(storageConfig.uploadsRoot, 'temporal');
+    const uploadPath = resolveStoragePath(path.join(storageConfig.uploadsRoot, 'temporal'));
+    if (!uploadPath) return cb(Object.assign(new Error('不允許存取此路徑'), { status: 403 }));
     fs.mkdir(uploadPath, { recursive: true }, error => cb(error, uploadPath));
   },
   filename: (req, file, cb) => {

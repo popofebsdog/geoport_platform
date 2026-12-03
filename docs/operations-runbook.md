@@ -89,3 +89,5 @@ Compose 每服務 local driver 上限為 10 MB × 5 份，不是長期稽核保�
 指定部署、備份、告警及資安負責人，核准 RPO/RTO；例如 RPO 24 小時、RTO 4 小時僅是待核准目標，不是保證。每月隔離還原並量測耗時，另完成公網 TLS/DNS、異地備份、通知送達、磁碟與憑證監控及 production 權限驗收。
 
 2026-11-22 依賴檢查：根目錄 0、後端 3 項中風險、前端 15 項（2 高、8 中、5 低）。georaster 的舊 Webpack/worker-loader 建置依賴帶入 decoder 等通告，Vite 模組圖測試確認相關建置工具不進入瀏覽器輸出；後端 Sequelize、ExcelJS 與直接使用的 uuid 通告涉及未使用的 v3/v5/v6 buffer API，目前使用 v4。未強制破壞相容性的升級，這不是零漏洞聲明。每次發布重跑三份 `npm audit`，保存結果並驗證相容替代方案。
+
+2026-12-02 上傳與讀檔修補：新增 `file-type@21.3.4` 與受時限／記憶體限制的 CFB 結構檢查，並將後端測試工具間接依賴 `cross-spawn` 更新至相容修正版。後端完整與正式依賴檢查均剩上述 3 項中風險，沒有高／嚴重風險通告；未以破壞相容性的降版處理 Sequelize／ExcelJS。這次未重做整個前端依賴升級，也未宣稱通過正式環境滲透測試。TiTiler 來源設定、上傳限制與清理失敗處置見 [部署文件](cloud-deployment.md#file-storage-notes)。
