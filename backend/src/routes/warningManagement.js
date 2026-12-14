@@ -41,7 +41,7 @@ function runtimeCallback(callback) {
   return callback;
 }
 
-export function createWarningManagementRouter({ getMonitoring, trialSettings, testSource } = {}) {
+export function createWarningManagementRouter({ getMonitoring, trialSettings, testSource, damanLight } = {}) {
   const router = express.Router();
   router.use(requireDataAccount, access(['viewer', 'editor', 'admin']), (_req, res, next) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -76,6 +76,13 @@ export function createWarningManagementRouter({ getMonitoring, trialSettings, te
     await getSettings(req.params.regionId);
     return runtimeCallback(getMonitoring)(req.params.regionId);
   }));
+  router.get(`${root}/daman/traffic-light`, endpoint(req => runtimeCallback(damanLight?.trafficLight)(req.params.regionId)));
+  router.put(`${root}/daman/traffic-light/locations/:lightId`, editor, endpoint(req => {
+    const body = bodyFields(req.body, ['sourceUrl']);
+    return runtimeCallback(damanLight?.bindTrafficLight)(req.params.regionId, req.params.lightId, body.sourceUrl);
+  }));
+  router.delete(`${root}/daman/traffic-light/locations/:lightId`, editor, endpoint(req =>
+    runtimeCallback(damanLight?.unbindTrafficLight)(req.params.regionId, req.params.lightId)));
   router.post(`${root}/trial`, editor, endpoint(async req => {
     const body = bodyFields(req.body ?? {}, ['revision', 'config', 'samples']);
     if (Buffer.byteLength(JSON.stringify(body), 'utf8') > 1048576) fail(413);

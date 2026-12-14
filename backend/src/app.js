@@ -29,6 +29,7 @@ import gisAssistantRoutes from './routes/gisAssistant.js';
 import { createWarningManagementRouter } from './routes/warningManagement.js';
 import warningManagedLayers from './routes/warningManagedLayers.js';
 import { getMonitoring, trialSettings, testSource, startWarningMonitoring } from './services/warningMonitoringService.js';
+import { damanLight } from './services/warningDamanLight.js';
 
 // 導入中間件
 import { errorHandler } from './middleware/errorHandler.js';
@@ -101,7 +102,7 @@ app.use('/api/gis-assistant', gisAssistantRoutes);
 app.use('/api/warning-management', (_req, res, next) => process.env.WARNING_MANAGEMENT_ENABLED === 'false'
   ? res.status(404).json({ success: false, message: '新版預警管理已停用' }) : next());
 app.use('/api/warning-management/regions/:regionId/layers', warningManagedLayers);
-app.use('/api/warning-management', createWarningManagementRouter({ getMonitoring, trialSettings,
+app.use('/api/warning-management', createWarningManagementRouter({ getMonitoring, trialSettings, damanLight,
   testSource: (regionId, { kind, source }) => testSource(regionId, kind, source) }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));

@@ -63,7 +63,7 @@
           </div>
         </div>
 
-        <section class="ew-map ew-map-main">
+        <section ref="monitorMapSection" class="ew-map ew-map-main" tabindex="-1" aria-label="監測圖面">
           <div class="ew-map-title" :class="isDarkMode ? 'is-dark' : ''">
             <span>GIS 風險定位</span>
             <small>{{ currentRegionName }}</small>
@@ -83,10 +83,10 @@
                 title="告警燈號狀態"
               >
                 <span class="tool-label">燈號</span>
-                <span class="light-counts">
-                  <span class="light-count is-red">{{ alertLightSummary.red }}</span>
-                  <span class="light-count is-yellow">{{ alertLightSummary.yellow }}</span>
-                  <span class="light-count is-green">{{ alertLightSummary.green }}</span>
+                <span class="light-counts" role="img" :aria-label="mapLightSummaryLabel">
+                  <span class="light-count is-red">{{ mapLightSummary.red }}</span>
+                  <span class="light-count is-yellow">{{ mapLightSummary.yellow }}</span>
+                  <span class="light-count is-green">{{ mapLightSummary.green }}</span>
                 </span>
               </button>
 
@@ -132,7 +132,7 @@
                 :key="light.id || light.name || `${light.latitude}-${light.longitude}`"
                 type="button"
                 class="light-chip"
-                :class="`is-${normalizeAlertLevel(light.current_level)}`"
+                :class="`is-${alertLightVisual(light).currentLevel}`"
                 @click="handleAlertLightClick(light)"
                 :title="light.name || light.location_name || '告警燈號'"
               >
@@ -198,8 +198,13 @@
             :region-name="currentRegionName"
             :managed-monitoring="warningManagementEnabled"
             :management-revision="managementRevision"
+            :external-light-id="damanAlertLight?.light_id || ''"
+            :external-light-mileage="damanAlertLight?.mileage || ''"
+            :can-locate-external-light="alertLightMarkers.some(({ data }) => data.light_id === damanAlertLight?.light_id)"
             ref="chartDataPanel"
             @status-summary-changed="handleMonitorStatusChanged"
+            @locate-external-light="locateDamanLight"
+            @external-light-reading-changed="handleDamanLightReading"
           />
         </div>
       </aside>
@@ -394,6 +399,11 @@
       @close="handleAlertLightCancel"
     />
 
+    <Teleport to="body">
+      <AlertLightSourceDialog v-if="alertSourceTarget" :light="alertSourceTarget" :region-id="selectedRegionId"
+        :is-dark-mode="isDarkMode" @close="alertSourceTarget = null" @saved="applyAlertLightSource" />
+    </Teleport>
+
     <!-- 地區資料管理面板 -->
     <component :is="warningManagementEnabled ? 'RegionManagePanel' : 'LegacyRegionManagePanel'"
       v-if="showManagePanel && selectedRegionId"
@@ -425,8 +435,10 @@ import RoutineInspectionModal from '@/components/warning/RoutineInspectionModal.
 import SpecialInspectionModal from '@/components/warning/SpecialInspectionModal.vue'
 import InspectionRecordsView from '@/components/warning/InspectionRecordsView.vue'
 import AlertLightConfirmModal from '@/components/warning/AlertLightConfirmModal.vue'
+import AlertLightSourceDialog from '@/components/warning/AlertLightSourceDialog.vue'
 import InSARLayer from '@/components/warning/InSARLayer.vue'
-import { generateWarningLightHTML } from '@/utils/warningLightMarkerHelper.js'
+import { externalLightLabel, externalLightLevel, generateWarningLightHTML } from '@/utils/warningLightMarkerHelper.js'
+import { formatDateTime } from '@/utils/displayTime.js'
 import { success, error, alert as showAlert } from '@/utils/simpleAlertService.js'
 
 // 確保 proj4 在全局可用
@@ -457,6 +469,7 @@ export default {
     SpecialInspectionModal,
     InspectionRecordsView,
     AlertLightConfirmModal,
+    AlertLightSourceDialog,
     InSARLayer,
     RegionManagePanel,
     LegacyRegionManagePanel
@@ -537,6 +550,8 @@ export default {
          isDeletingAlertLight: false, // 是否正在刪除告警燈號
          showAlertLightStatusPanel: true, // 是否顯示告警燈號狀態面板（預設展開）
          currentAlertLights: [], // 當前地區的告警燈號列表
+        alertSourceTarget: null,
+        damanLightReading: null,
         disasterCountMap: {}, // 里程點災害數量映射表 { "里程數": 數量 }
         disasterHeatmapMarkers: [], // 災害熱力圖標記陣列
         showDisasterHeatmap: false, // 是否顯示 GeoTIFF 熱點圖層（可開關，控制 Hitmap.tif）
@@ -553,6 +568,18 @@ export default {
   watch: {},
   computed: {
     warningManagementEnabled() { return import.meta.env.VITE_WARNING_MANAGEMENT_ENABLED !== 'false' },
+    damanAlertLight() {
+      if (!this.warningManagementEnabled || !this.selectedRegionId ||
+          !['台7線', '臺7線', 'taiwan7'].includes(this.selectedRegionCode)) return null;
+      const lights = this.currentAlertLights.filter(light => {
+        const lat = Number(light.latitude), lng = Number(light.longitude);
+        return light.region_id === this.selectedRegionId && light.light_id &&
+          light.metadata?.externalLight?.provider === 'collab-daman' && light.metadata.externalLight.sourceUrl &&
+          light.latitude != null && light.longitude != null && Number.isFinite(lat) && Math.abs(lat) <= 90 &&
+          Number.isFinite(lng) && Math.abs(lng) <= 180;
+      });
+      return lights.length === 1 ? lights[0] : null;
+    },
     visibleAlertLights() {
       return this.currentAlertLights.slice(0, 6)
     },
@@ -562,6 +589,16 @@ export default {
         summary[level] = (summary[level] || 0) + 1
         return summary
       }, { red: 0, yellow: 0, green: 0 })
+    },
+    mapLightSummary() {
+      return this.currentAlertLights.reduce((summary, light) => {
+        summary[this.alertLightVisual(light).currentLevel]++
+        return summary
+      }, { red: 0, yellow: 0, green: 0, unknown: 0 })
+    },
+    mapLightSummaryLabel() {
+      const { red, yellow, green, unknown } = this.mapLightSummary
+      return `紅燈 ${red}、黃燈 ${yellow}、綠燈 ${green}${unknown ? `、未確認 ${unknown}` : ''}`
     },
     overallRiskLevel() {
       if (this.alertLightSummary.red > 0 || this.monitorStatusSummary.some(item => item.level === 'high')) return 'high'
@@ -600,6 +637,8 @@ export default {
       return this.incidentItems.filter(item => item.actionable).length
     },
     priorityCards() {
+      const { red, yellow, green, unknown } = this.mapLightSummary
+      const lightLevel = red ? 'high' : yellow ? 'medium' : green && !unknown ? 'normal' : 'unknown'
       return [
         {
           label: '整體風險',
@@ -608,16 +647,16 @@ export default {
           level: this.overallRiskLevel
         },
         {
-          label: '告警燈號',
-          value: `${this.alertLightSummary.red}/${this.alertLightSummary.yellow}/${this.alertLightSummary.green}`,
-          hint: '紅 / 黃 / 綠',
-          level: this.alertLightSummary.red > 0 ? 'high' : this.alertLightSummary.yellow > 0 ? 'medium' : 'normal'
+          label: '燈號分布',
+          value: `${red}/${yellow}/${green}`,
+          hint: unknown ? `紅 / 黃 / 綠 · ${unknown} 處未確認` : '紅 / 黃 / 綠',
+          level: lightLevel
         },
         {
-          label: '影響區域',
-          value: this.currentAlertLights.length ? `${this.currentAlertLights.length} 處` : '0 處',
-          hint: this.currentAlertLights.length ? '可由右側清單下鑽' : '目前無異常位置',
-          level: this.currentAlertLights.length ? this.overallRiskLevel : 'normal'
+          label: '異常燈號',
+          value: `${red + yellow} 處`,
+          hint: this.currentAlertLights.length ? '紅色或黃色燈號' : '尚無已登錄燈號',
+          level: lightLevel
         },
         {
           label: '待處理',
@@ -685,6 +724,7 @@ export default {
   },
   methods: {
     resetRegionMap() {
+      this.alertSourceTarget = null;
       this.managedLayerDisplay?.clear();
       this.managedLayerSignature = '';
       this.managedLayerList = [];
@@ -1795,41 +1835,12 @@ export default {
         return;
       }
       
-      // 構建標記數據
-      const markerData = {
-        lat,
-        lng,
-        routeName: lightData.road_section || '',
-        currentLevel: lightData.current_level || 'green',
-        currentLevelName: this.getLevelName(lightData.current_level || 'green'),
-        currentLevelColor: this.getLevelColor(lightData.current_level || 'green'),
-        isRedLightOn: lightData.is_red_light_on || false,
-        showSpecialAlert: lightData.show_special_alert || false,
-        specialAlertCountdown: lightData.special_alert_countdown || 0
-      };
-      
-      // 使用工具函數生成HTML
       const currentZoom = map.getZoom();
-      const markerHTML = generateWarningLightHTML(markerData, currentZoom);
-      
-      // 整體縮小20%（乘以0.8）
-      const scaleFactor = Math.pow(1.2, currentZoom - 16) * 0.8;
-      const containerMaxWidth = Math.round(90 * scaleFactor);
-      // 估算高度（路線名稱 + 紅綠燈）
-      const estimatedHeight = Math.round((10 + 40) * scaleFactor);
-      
-      const customIcon = L.divIcon({
-        className: 'warning-light-marker-icon',
-        html: markerHTML,
-        iconSize: [containerMaxWidth, estimatedHeight],
-        iconAnchor: [containerMaxWidth / 2, estimatedHeight], // 錨點在底部中心，對齊到地圖座標
-        popupAnchor: [0, -10]
-      });
       
       // 告警燈號標記位置在里程點上方（稍微偏移）
       const offsetLat = lat + 0.0001; // 向上偏移約 11 米
       const marker = L.marker([offsetLat, lng], {
-        icon: customIcon,
+        icon: this.alertLightIcon(lightData, currentZoom),
         zIndexOffset: 2000 // 確保告警燈號標記在里程點之上
       });
       
@@ -1850,6 +1861,63 @@ export default {
         data: lightData
       });
     },
+    alertLightVisual(light) {
+      const external = this.warningManagementEnabled && light.metadata?.externalLight?.provider === 'collab-daman';
+      if (!external) return { external, currentLevel: this.normalizeAlertLevel(light.current_level) };
+      const reading = this.damanLightReading;
+      const matches = reading && reading.lightId === light.light_id && reading.regionId === light.region_id &&
+        this.damanAlertLight?.light_id === light.light_id;
+      return { external, currentLevel: matches ? reading.level : 'unknown' };
+    },
+    alertLightIcon(light, zoom) {
+      const visual = this.alertLightVisual(light);
+      const html = generateWarningLightHTML({ ...visual, routeName: light.road_section,
+        isRedLightOn: light.is_red_light_on, showSpecialAlert: light.show_special_alert,
+        specialAlertCountdown: light.special_alert_countdown || 0 }, zoom);
+      const scale = Math.pow(1.2, zoom - 16) * 0.8;
+      const width = Math.round(90 * scale), height = Math.round(50 * scale);
+      return L.divIcon({ className: 'warning-light-marker-icon', html,
+        iconSize: [width, height], iconAnchor: [width / 2, height], popupAnchor: [0, -10] });
+    },
+    handleDamanLightReading({ regionId, lightId, color }) {
+      if (regionId !== this.selectedRegionId || lightId !== this.damanAlertLight?.light_id) return;
+      const level = externalLightLevel(color), previous = this.damanLightReading;
+      if (previous?.lightId === lightId && previous.regionId === regionId && previous.level === level) return;
+      this.damanLightReading = { regionId, lightId, level };
+      this.refreshAlertLightAppearance(lightId);
+    },
+    refreshAlertLightAppearance(lightId) {
+      const map = this.$refs.projectMap?.map;
+      const entry = this.alertLightMarkers.find(({ data }) => data.light_id === lightId);
+      if (!map || !entry) return;
+      entry.marker.setIcon(this.alertLightIcon(entry.data, map.getZoom()));
+      if (entry.marker.isPopupOpen()) entry.marker.setPopupContent(this.generateAlertLightDescription(entry.data));
+    },
+    applyAlertLightSource({ lightId, sourceUrl }) {
+      if (this.alertSourceTarget?.light_id !== lightId) return;
+      const light = this.currentAlertLights.find(row => row.light_id === lightId && row.region_id === this.selectedRegionId);
+      this.alertSourceTarget = null;
+      if (!light) return;
+      const metadata = { ...light.metadata };
+      if (sourceUrl) metadata.externalLight = { provider: 'collab-daman', sourceUrl };
+      else {
+        delete metadata.externalLight;
+        if (this.damanLightReading?.lightId === lightId) this.damanLightReading = null;
+      }
+      light.metadata = metadata;
+      this.refreshAlertLightAppearance(lightId);
+      this.$refs.projectMap?.map?.closePopup();
+    },
+    locateDamanLight() {
+      const light = this.damanAlertLight;
+      const map = this.$refs.projectMap?.map;
+      const entry = light && this.alertLightMarkers.find(({ data }) => data.light_id === light.light_id);
+      if (!map || !entry) return;
+      this.$refs.monitorMapSection?.scrollIntoView({ block: 'nearest' });
+      map.invalidateSize();
+      map.setView([Number(light.latitude), Number(light.longitude)], 17, { animate: false });
+      entry.marker.fire('click');
+    },
     // 清除告警燈號標記
     clearAlertLightMarkers() {
       this.alertLightMarkers.forEach(({ marker }) => {
@@ -1860,6 +1928,7 @@ export default {
       this.alertLightMarkers = [];
       this.alertLightMap = {};
       this.currentAlertLights = [];
+      this.damanLightReading = null;
     },
     // 載入災害數量統計
     async loadDisasterCounts(regionIdOrCode) {
@@ -2596,32 +2665,7 @@ export default {
       
       this.alertLightMarkers.forEach(({ marker, data }) => {
         if (shouldShow) {
-          // 更新標記圖標以反映當前縮放層級
-          const scaleFactor = Math.pow(1.2, currentZoom - 16) * 0.8;
-          const containerMaxWidth = Math.round(90 * scaleFactor);
-          const estimatedHeight = Math.round((10 + 40) * scaleFactor);
-          
-          const markerData = {
-            lat: parseFloat(data.latitude),
-            lng: parseFloat(data.longitude),
-            routeName: data.road_section || '',
-            currentLevel: data.current_level || 'green',
-            currentLevelName: this.getLevelName(data.current_level || 'green'),
-            currentLevelColor: this.getLevelColor(data.current_level || 'green'),
-            isRedLightOn: data.is_red_light_on || false,
-            showSpecialAlert: data.show_special_alert || false,
-            specialAlertCountdown: data.special_alert_countdown || 0
-          };
-          
-          const markerHTML = generateWarningLightHTML(markerData, currentZoom);
-          const newIcon = L.divIcon({
-            className: 'warning-light-marker-icon',
-            html: markerHTML,
-            iconSize: [containerMaxWidth, estimatedHeight],
-            iconAnchor: [containerMaxWidth / 2, estimatedHeight],
-            popupAnchor: [0, -10]
-          });
-          marker.setIcon(newIcon);
+          marker.setIcon(this.alertLightIcon(data, currentZoom));
           
           if (!map.hasLayer(marker)) {
             marker.addTo(map);
@@ -2642,26 +2686,36 @@ export default {
       };
       return nameMap[level] || '預警綠燈';
     },
-    // 獲取燈號等級顏色類
-    getLevelColor(level) {
-      const colorMap = {
-        'green': 'text-green-400',
-        'yellow': 'text-yellow-400',
-        'red': 'text-red-400'
-      };
-      return colorMap[level] || 'text-green-400';
-    },
     // 生成告警燈號說明文字
     generateAlertLightDescription(lightData) {
-      return `
-        <div style="font-size: 14px; line-height: 1.6;">
-          <div style="font-weight: 600; margin-bottom: 8px;">告警燈號位置</div>
-          <div style="margin-bottom: 4px;"><strong>路線：</strong>${lightData.road_section || '-'}</div>
-          <div style="margin-bottom: 4px;"><strong>里程數：</strong>${lightData.mileage || '-'}</div>
-          <div style="margin-bottom: 4px;"><strong>燈號等級：</strong>${this.getLevelName(lightData.current_level || 'green')}</div>
-          <div style="margin-top: 8px; font-size: 12px; color: #666;">設置時間：${lightData.created_at ? new Date(lightData.created_at).toLocaleString('zh-TW') : '-'}</div>
-        </div>
-      `;
+      const light = this.currentAlertLights.find(row => row.light_id === lightData.light_id) || lightData;
+      const visual = this.alertLightVisual(light);
+      const popup = document.createElement('div');
+      popup.className = 'space-y-1';
+      const title = document.createElement('strong');
+      title.textContent = '告警燈號位置';
+      popup.append(title);
+      for (const [label, value] of [
+        ['路線', light.road_section], ['里程數', light.mileage],
+        ['燈號等級', visual.external ? externalLightLabel(visual.currentLevel) : this.getLevelName(visual.currentLevel)],
+        ['設置時間', light.created_at ? formatDateTime(light.created_at) : null]
+      ]) {
+        const line = document.createElement('div');
+        line.textContent = `${label}：${value || '-'}`;
+        popup.append(line);
+      }
+      if (this.canEdit && light.light_id && light.region_id === this.selectedRegionId && this.$refs.chartDataPanel?.damanLightEnabled) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'px-2 py-1 mt-2 rounded border border-slate-300';
+        button.textContent = visual.external ? '編輯外部來源' : '設定外部來源';
+        button.addEventListener('click', event => {
+          event.stopPropagation();
+          if (light.region_id === this.selectedRegionId) this.alertSourceTarget = light;
+        });
+        popup.append(button);
+      }
+      return popup;
     },
     // 處理例行巡查點擊
     handleRoutineInspectionClick(longitude, latitude, props) {
@@ -3531,6 +3585,10 @@ export default {
 
 .light-chip.is-green .light-dot {
   background: #16a34a;
+}
+
+.light-chip.is-unknown .light-dot {
+  background: #78818b;
 }
 
 .light-more,

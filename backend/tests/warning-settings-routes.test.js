@@ -172,3 +172,37 @@ test.each(['0', '1tail', '-1', '9007199254740992'])('版本路徑 %s 不得寬�
   expect((await request(`versions/${version}`)).status).toBe(400);
   expect(calls.getVersion).not.toHaveBeenCalled();
 });
+
+test('external light read is private and does not need to evaluate a warning rule', async () => {
+  const snapshot = { lightId: actorId, color: 'green', observedAt: null };
+  const trafficLight = jest.fn(async () => snapshot);
+  const response = await request('daman/traffic-light', 'GET', undefined, { damanLight: { trafficLight } });
+  expect(response).toMatchObject({ status: 200, body: { success: true, data: snapshot }, cache: 'private, no-store' });
+  expect(trafficLight).toHaveBeenCalledWith(regionId);
+  expect(calls.getSettings).not.toHaveBeenCalled();
+});
+
+test('external light cannot be read without a data account', async () => {
+  authenticated = false;
+  const trafficLight = jest.fn();
+  expect((await request('daman/traffic-light', 'GET', undefined, { damanLight: { trafficLight } })).status).toBe(401);
+  expect(trafficLight).not.toHaveBeenCalled();
+});
+
+test.each(['PUT', 'DELETE'])('external light %s cannot be performed by a viewer', async method => {
+  const damanLight = { bindTrafficLight: jest.fn(), unbindTrafficLight: jest.fn() };
+  expect((await request(`daman/traffic-light/locations/${actorId}`, method, {}, { damanLight })).status).toBe(403);
+  expect(damanLight.bindTrafficLight).not.toHaveBeenCalled();
+  expect(damanLight.unbindTrafficLight).not.toHaveBeenCalled();
+});
+
+test('editor saves the source without writing settings or deciding an alert', async () => {
+  role = 'editor';
+  const sourceUrl = 'http://140.113.21.54/GeoSlop/trafficlight.html';
+  const bindTrafficLight = jest.fn(async () => ({ lightId: actorId, sourceUrl }));
+  const response = await request(`daman/traffic-light/locations/${actorId}`, 'PUT', { sourceUrl }, { damanLight: { bindTrafficLight } });
+  expect(response.status).toBe(200);
+  expect(bindTrafficLight).toHaveBeenCalledWith(regionId, actorId, sourceUrl);
+  expect(calls.saveDraft).not.toHaveBeenCalled();
+  expect(calls.publishSettings).not.toHaveBeenCalled();
+});

@@ -24,5 +24,5 @@ export const PublicationInspection = sequelize.define('PublicationInspection', {
 export const PublicationAlert = sequelize.define('PublicationAlert', {
   light_id: { type: DataTypes.UUID, primaryKey: true }, region_id: DataTypes.UUID,
   mileage: DataTypes.STRING, current_level: DataTypes.STRING, longitude: DataTypes.DECIMAL,
-  latitude: DataTypes.DECIMAL, updated_at: DataTypes.DATE
+  latitude: DataTypes.DECIMAL, updated_at: DataTypes.DATE, metadata: DataTypes.JSONB
 }, { tableName: 'warning_region_alert_lights', timestamps: false, paranoid: false });

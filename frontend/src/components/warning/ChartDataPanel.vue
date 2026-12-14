@@ -20,6 +20,10 @@
     </div>
     <p v-if="managedEnabled && managedError" class="managed-error" role="alert">{{ managedError }}</p>
 
+    <DamanExternalLight v-if="damanLightEnabled && externalLightId" :key="`${regionId}:${externalLightId}`"
+      :region-id="regionId" :light-id="externalLightId" :map-mileage="externalLightMileage"
+      :is-dark-mode="isDarkMode" :can-locate="canLocateExternalLight" @locate="$emit('locate-external-light')"
+      @reading-changed="$emit('external-light-reading-changed', $event)" />
     <div class="command-grid">
       <section class="monitor-card" :class="isDarkMode ? 'is-dark' : ''">
         <div class="monitor-card-head">
@@ -163,18 +167,23 @@ import { managedStatus, managedChartPayload } from '@/services/warningMonitoring
 import MicroseismicChart from './charts/MicroseismicChart.vue';
 import RainfallChart from './charts/RainfallChart.vue';
 import StrongMotionChart from './charts/StrongMotionChart.vue';
+import DamanExternalLight from './DamanExternalLight.vue';
 
 export default {
   name: 'ChartDataPanel',
   components: {
     MicroseismicChart,
     RainfallChart,
-    StrongMotionChart
+    StrongMotionChart,
+    DamanExternalLight
   },
   inject: ['isDarkMode'],
   props: {
     managedMonitoring: { type: Boolean, default: () => import.meta.env.VITE_WARNING_MANAGEMENT_ENABLED !== 'false' },
     managementRevision: { type: Number, default: 0 },
+    externalLightId: { type: String, default: '' },
+    externalLightMileage: { type: String, default: '' },
+    canLocateExternalLight: Boolean,
     variant: {
       type: String,
       default: 'full'
@@ -192,7 +201,7 @@ export default {
       default: ''
     }
   },
-  emits: ['status-summary-changed'],
+  emits: ['status-summary-changed', 'locate-external-light', 'external-light-reading-changed'],
   data() {
     const _d = new Date();
     const today = `${_d.getFullYear()}-${String(_d.getMonth()+1).padStart(2,'0')}-${String(_d.getDate()).padStart(2,'0')}`;
@@ -220,6 +229,12 @@ export default {
   },
   computed: {
     managedEnabled() { return this.managedMonitoring && Boolean(this.regionId); },
+    damanLightEnabled() {
+      const source = this.managedSettings?.published?.sources?.microseismic;
+      return this.managedEnabled && Boolean(this.managedSettings?.publishedVersion) &&
+        ['台7線', '臺7線', 'taiwan7'].includes(this.regionCode) && source?.enabled === true &&
+        ['http://140.113.21.54', 'http://140.113.21.54/'].includes(source.endpoint);
+    },
     shouldShowStrongMotion() {
       if (this.managedEnabled) return Boolean(this.managedSettings?.published?.sources?.earthquake?.enabled);
       const name = this.regionName || ''
